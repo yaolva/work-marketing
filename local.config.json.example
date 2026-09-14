@@ -1,0 +1,5 @@
+{
+  "allowed_origins": ["https://admin.shop.example"],
+  "allow_missing_origin": true,
+  "_note": "COMMITTED template. Copy to gitignored local.config.json and put the real admin page origin (scheme + host, exactly as the browser sends it) into allowed_origins. Test clients that send no Origin header are accepted while allow_missing_origin is true."
+}

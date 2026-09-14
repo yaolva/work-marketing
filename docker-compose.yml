@@ -1,0 +1,23 @@
+services:
+  bridge:
+    build: ./bridge
+    # App always binds 0.0.0.0 INSIDE the container; the 127.0.0.1-vs-0.0.0.0
+    # choice lives here in `ports:` (Decision #5). 127.0.0.1 publish is the
+    # safer default; Chrome-on-Windows reachability is owner-verified.
+    # No host network mode (would bypass this publish spec).
+    ports:
+      - "127.0.0.1:${BRIDGE_PORT:-8765}:${BRIDGE_PORT:-8765}"
+    env_file:
+      - .env
+    environment:
+      BRIDGE_CONFIG: /app/local.config.json
+    volumes:
+      - ./knowledge:/app/knowledge
+      # Tolerates absence: server falls back to Origin-less-only default.
+      - ./local.config.json:/app/local.config.json:ro
+    # Run as the host user so bind-mounted files stay writable host-side.
+    # HOST_UID/HOST_GID live in gitignored .env (per-machine values).
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

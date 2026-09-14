@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.0.1
-// @description  Stage 1 MVP: scans the Bitrix admin product card form and prints a card_snapshot JSON to the console. Read-only: never modifies DOM, never saves, never sends data anywhere.
+// @version      1.1.0
+// @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Never modifies DOM fields, never saves, never sends data anywhere except the configured local bridge on demand.
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
 // @match        file:///*.html*
@@ -25,6 +25,11 @@
 
   var MARKER = '[bitrix-card-fill]';
   var ALLOWLIST_KEY = 'adminDomains';
+  // Stage 2 echo-test settings (per-install GM storage, never committed).
+  var BRIDGE_URL_KEY = 'bridgeWsUrl';
+  var BRIDGE_TOKEN_KEY = 'bridgeToken';
+  var BRIDGE_DEFAULT_URL = 'ws://127.0.0.1:8765/';
+  var BRIDGE_TIMEOUT_MS = 10000;
 
   // Config: which fields are "locked" (flagged, never auto-filled later).
   // Extend by adding { namePattern } and/or { labelPattern } entries.
@@ -93,6 +98,20 @@
           setStored(ALLOWLIST_KEY, list);
         }
         log('domain added to allowlist:', host, 'Reload the page to run the snapshot.');
+      });
+      GM_registerMenuCommand('Set bridge URL and token (echo test)', function () {
+        var curUrl = getStored(BRIDGE_URL_KEY, BRIDGE_DEFAULT_URL);
+        var url = prompt('Bridge WebSocket URL:', curUrl || BRIDGE_DEFAULT_URL);
+        if (url === null) { return; } // cancelled
+        var curToken = getStored(BRIDGE_TOKEN_KEY, '');
+        var token = prompt('Bridge token (from the .env file, BRIDGE_TOKEN):', curToken || '');
+        if (token === null) { return; } // cancelled
+        setStored(BRIDGE_URL_KEY, String(url).trim() || BRIDGE_DEFAULT_URL);
+        setStored(BRIDGE_TOKEN_KEY, String(token));
+        log('bridge settings saved (per-install storage, never committed).');
+      });
+      GM_registerMenuCommand('Send snapshot to bridge (echo test)', function () {
+        sendSnapshotToBridge();
       });
     } catch (e) { /* menu command is nice-to-have only */ }
   }
@@ -380,6 +399,123 @@
         sections: sections
       },
       fields: fields
+    };
+  }
+
+  // ---- Stage 2 echo test (additive: snapshot logic above is untouched) ----
+  // Read-only roundtrip: sends the snapshot JSON to the local bridge and
+  // logs the echo reply. Writes nothing to page fields; the toast below is
+  // a transient overlay only (auto-removed, no Save, no field edits).
+
+  function toast(text, isError) {
+    try {
+      var box = document.createElement('div');
+      box.textContent = MARKER + ' ' + text;
+      box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;' +
+        'max-width:420px;padding:10px 14px;font:13px sans-serif;color:#fff;' +
+        'background:' + (isError ? '#a4262c' : '#2e7d32') + ';border-radius:8px;' +
+        'box-shadow:0 2px 10px rgba(0,0,0,.4);opacity:.96;';
+      document.body.appendChild(box);
+      setTimeout(function () { try { box.remove(); } catch (e) {} }, 6000);
+    } catch (e) { /* overlay is nice-to-have; console always has the truth */ }
+  }
+
+  function sendSnapshotToBridge() {
+    var access = checkAccess();
+    if (!access.ok) {
+      toast('domain not in allowlist, snapshot not sent.', true);
+      return;
+    }
+    var url = getStored(BRIDGE_URL_KEY, null);
+    var token = getStored(BRIDGE_TOKEN_KEY, null);
+    if (!url || !token) {
+      try {
+        var u = prompt('Bridge WebSocket URL:', url || BRIDGE_DEFAULT_URL);
+        if (u === null) { return; }
+        var t = prompt('Bridge token (from the .env file, BRIDGE_TOKEN):', token || '');
+        if (t === null) { return; }
+        url = String(u).trim() || BRIDGE_DEFAULT_URL;
+        token = String(t);
+        setStored(BRIDGE_URL_KEY, url);
+        setStored(BRIDGE_TOKEN_KEY, token);
+      } catch (e) {
+        warn('cannot prompt for bridge settings:', e);
+        return;
+      }
+    }
+    var snap;
+    try {
+      snap = snapshot();
+    } catch (e) {
+      warn('snapshot failed, nothing sent:', e);
+      toast('snapshot failed, nothing sent.', true);
+      return;
+    }
+    var ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      warn('bridge connection failed (' + url + '):', e);
+      toast('bridge connection failed: ' + e, true);
+      return;
+    }
+    var done = false;
+    var timer = setTimeout(function () {
+      if (done) { return; }
+      done = true;
+      try { ws.close(); } catch (e) {}
+      warn('bridge timeout after ' + BRIDGE_TIMEOUT_MS + ' ms (' + url + '). ' +
+        'Is `docker compose up -d` running in WSL?');
+      toast('bridge timeout: is the bridge running (docker compose up -d)?', true);
+    }, BRIDGE_TIMEOUT_MS);
+    ws.onopen = function () {
+      try {
+        ws.send(JSON.stringify({ type: 'snapshot', token: token, payload: snap }));
+      } catch (e) {
+        clearTimeout(timer);
+        done = true;
+        warn('bridge send failed:', e);
+        toast('bridge send failed: ' + e, true);
+      }
+    };
+    ws.onmessage = function (ev) {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      var reply;
+      try {
+        reply = JSON.parse(ev.data);
+      } catch (e) {
+        warn('bridge echo: non-JSON reply:', ev.data);
+        toast('bridge echo: non-JSON reply (see console).', true);
+        try { ws.close(); } catch (e2) {}
+        return;
+      }
+      if (reply && reply.type === 'echo') {
+        var n = (reply.payload && reply.payload.fields) ? reply.payload.fields.length : '?';
+        log('bridge echo OK: ' + n + ' fields echoed, received_at=' + reply.received_at);
+        try {
+          console.table([{ card_id: reply.payload.card_id,
+            iblock_id: reply.payload.iblock_id, fields: n,
+            received_at: reply.received_at }]);
+        } catch (e) {}
+        toast('bridge echo OK: ' + n + ' fields echoed.', false);
+      } else if (reply && reply.type === 'error') {
+        warn('bridge rejected the snapshot: code=' + reply.code + ' message=' + reply.message);
+        toast('bridge rejected: ' + reply.code + ' (see console).', true);
+      } else {
+        warn('bridge echo: unexpected reply:', reply);
+        toast('bridge echo: unexpected reply (see console).', true);
+      }
+      try { ws.close(); } catch (e) {}
+    };
+    ws.onerror = function () {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      warn('bridge connection refused or unreachable (' + url + '). ' +
+        'Check `docker compose ps` / `docker logs` in WSL.');
+      toast('bridge unreachable: connection refused (see console).', true);
     };
   }
 
