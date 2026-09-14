@@ -1,0 +1,9 @@
+AGENTS.md
+MAP.md
+LOG.md
+LOG-ARCHIVE.md
+materials/
+local.config.json
+*.local.json
+.env
+.env.*
