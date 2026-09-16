@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Профили категорий — проверка</title>
+<style>
+:root { color-scheme: light dark; }
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  max-width: 900px; margin: 0 auto; padding: 1.2em;
+  background: #fff; color: #1a1a1a; line-height: 1.5; }
+@media (prefers-color-scheme: dark) {
+  body { background: #161616; color: #e2e2e2; }
+}
+h1 { font-size: 1.5em; }
+h2.cat { font-size: 1.25em; margin-top: 2em;
+  border-top: 2px solid #888; padding-top: 0.8em; }
+.check { border: 1px solid #888; border-radius: 8px; padding: 0.8em 1em; }
+.check li { margin: 0.4em 0; list-style: none; }
+.check ul { padding-left: 0.5em; }
+nav.toc a { margin-right: 0.8em; }
+.field { border: 1px solid #888; border-radius: 8px;
+  padding: 0.7em 1em; margin: 0.8em 0; }
+.field h3 { margin: 0 0 0.2em; font-size: 1.1em; }
+.field.extra h3 { font-size: 1em; }
+.meta { margin: 0.1em 0 0.6em; font-size: 0.85em; }
+.badge { display: inline-block; border: 1px solid #888; border-radius: 999px;
+  padding: 0 0.6em; font-size: 0.8em; font-family: monospace;
+  white-space: nowrap; }
+.ratio { margin-left: 0.6em; }
+.absent { opacity: 0.55; }
+.absent-label { font-size: 0.75em; font-weight: normal;
+  border: 1px dashed #888; border-radius: 4px; padding: 0 0.5em;
+  margin-left: 0.6em; white-space: nowrap; }
+.rich { border-left: 3px solid #888; padding: 0.2em 0 0.2em 0.8em;
+  margin: 0.5em 0; }
+.rich p, .rich ul { margin: 0.4em 0; }
+ul.plain { margin: 0.4em 0; padding-left: 1.4em; }
+ul.plain li { margin: 0.25em 0; }
+.noex { font-style: italic; opacity: 0.7; }
+.note { font-size: 0.85em; font-style: italic; }
+details.src { font-size: 0.8em; opacity: 0.85; }
+details.src pre { white-space: pre-wrap; word-break: break-word;
+  font-size: 0.85em; }
+.cards { font-size: 0.85em; }
+footer { margin-top: 2.5em; font-size: 0.8em; opacity: 0.7; }
+</style>
+</head>
+<body>
+<h1>Профили категорий — проверка</h1>
+<p>Значения показаны как есть из заполненных карточек (дословно).
+Поля HTML-текста отображены как в карточке товара; полный исходник —
+под спойлером «исходник». Бледные поля с пометкой «нет в категории»
+в этой категории не заполняются.</p>
+<section class="check">
+<h2>Что проверить</h2>
+<ul>
+<li>☐ <b>Путаница Ураган/Стайер в профиле «Резка»</b> — у полотна Uragan бренд
+подтянулся как Stayer? Исправить бренд у полотен по дереву на Uragan.</li>
+<li>☐ <b>Поле ISO нигде не заполнено</b> — удалить из списка заполняемых
+или оставить на будущее?</li>
+<li>☐ <b>Дополнительные поля</b> (артикул, штрих-код, старая цена,
+менеджер, код товара для поиска и др.) — оставить в профилях или убрать?</li>
+</ul>
+</section>
+<nav class="toc"><p><a href="#chemistry">Химия (клеи, монтажная пена)</a> · <a href="#cutting">Резка (пильные диски, полотна)</a> · <a href="#drills">Свёрла и наборы свёрл</a> · <a href="#fasteners">Крепёж (болты)</a> · <a href="#hand-tools">Ручной инструмент и измерения</a> · <a href="#misc-consumables">Разное (расходники, защита, маркировка)</a></p></nav>
+<section id="chemistry">
+<h2 class="cat">Химия (клеи, монтажная пена) <small>(chemistry, карточек: 3)</small></h2>
+<ul class="cards"><li>Клей ПВА 10 кг D3, Akfix AP310, белый</li><li>Клей эпоксидный для стали (холодная сварка) E350, Akfix EA105_1, 57 гр</li><li>Пена монтажная профессиональная PF65 Bull, 850 гр</li></ul>
+<article class="field">
+  <h3>Бренд</h3>
+  <p class="meta"><span class="badge">PROP[32]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 3/3</span></p>
+  
+  <ul class="plain"><li>Akfix</li><li>Bull</li></ul>
+</article>
+<article class="field absent">
+  <h3>Длина (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[30]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Рабочая длина (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[311]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Диаметр (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[31]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>DIN <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[28]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ГОСТ <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[29]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ISO <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[332]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Шаг резьбы (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[80]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Форма головки <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[512]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Единицы измерения</h3>
+  <p class="meta"><span class="badge">PROP[33]</span> <span class="badge">select</span> <span class="ratio">заполнено: 3/3</span></p>
+  
+  <ul class="plain"><li>шт</li></ul>
+</article>
+<article class="field">
+  <h3>Вес (г)</h3>
+  <p class="meta"><span class="badge">PROP[49]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/3</span></p>
+  
+  <ul class="plain"><li>10000</li><li>57</li><li>850</li></ul>
+</article>
+<article class="field">
+  <h3>Материал</h3>
+  <p class="meta"><span class="badge">PROP[47]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 1/3</span></p>
+  
+  <ul class="plain"><li>Полиуретан</li></ul>
+</article>
+<article class="field">
+  <h3>Полное описание</h3>
+  <p class="meta"><span class="badge">DETAIL_TEXT</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 3/3</span></p>
+  
+  <div class="rich"><p style="text-align: justify;"> Поливинилацетатный (пва) водостойкий клей D3 Akfix AP310 применяется для склеивания древесины и материалов на ее основе, картона, бумаги, кожи, для столярных работ и т. д. Akfix D3 - готовый к применению прозрачный высокопрочный и водостойкий клей на основе модифицированной эмульсии поливинилацетата. Продукт соответствует европейскому стандарту EN 204 (класс D3), ч …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Поливинилацетатный (пва) водостойкий клей D3 Akfix AP310 применяется для склеивания древесины и материалов на ее основе, картона, бумаги, кожи, для столярных работ и т. д. Akfix D3 - готовый к применению прозрачный высокопрочный и водостойкий клей на основе модифицированной эмульсии поливинилацетата. Продукт соответствует европейскому стандарту EN 204 (класс D3), ч …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Эпоксидный клей для металла E350 пластилин 57 гр (холодная сварка), Akfix EA105_1 применяется для ремонта, склеивания и герметизации изделий из черных и цветных металлов, а также других конструкционных материалов. Это двухкомпонентный, эпоксидный, не содержащий растворителей, быстро отверждающийся и чрезвычайно прочный клей для склеивания металлов. Хорошие заполняю …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Эпоксидный клей для металла E350 пластилин 57 гр (холодная сварка), Akfix EA105_1 применяется для ремонта, склеивания и герметизации изделий из черных и цветных металлов, а также других конструкционных материалов. Это двухкомпонентный, эпоксидный, не содержащий растворителей, быстро отверждающийся и чрезвычайно прочный клей для склеивания металлов. Хорошие заполняю …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Профессиональная полиуретановая монтажная пена летняя PF65 Bull применяется для заполнения пустот и стыков, герметизации трубных соединений, тепло- и звукоизоляции. Входящие в состав компоненты препятствуют образованию грибка и плесени. Продукт используют для утепления оконных и дверных проемов, крепления кровельных материалов, установки строительных панелей. Пена …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Профессиональная полиуретановая монтажная пена летняя PF65 Bull применяется для заполнения пустот и стыков, герметизации трубных соединений, тепло- и звукоизоляции. Входящие в состав компоненты препятствуют образованию грибка и плесени. Продукт используют для утепления оконных и дверных проемов, крепления кровельных материалов, установки строительных панелей. Пена …</pre></details>
+</article>
+<article class="field">
+  <h3>Особенности товара</h3>
+  <p class="meta"><span class="badge">PROP[468]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 3/3</span></p>
+  
+  <div class="rich"><ul style="text-align: justify;"> <li>Предназначен для склеивания древесины и материалов на ее основе, картона, бумаги, кожи, для столярных работ и т. д.</li> <li>Бесцветный, не окрашивает древесину.</li> <li>На водной основе, без запаха растворителей, негорючий в жидком виде, безопасен для здоровья мастеров и жильцов.</li> <li>Высокая адгезия и прочность.</li> <li>Образует твердый, эластичный, пр …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Предназначен для склеивания древесины и материалов на ее основе, картона, бумаги, кожи, для столярных работ и т. д.&lt;/li&gt; &lt;li&gt;Бесцветный, не окрашивает древесину.&lt;/li&gt; &lt;li&gt;На водной основе, без запаха растворителей, негорючий в жидком виде, безопасен для здоровья мастеров и жильцов.&lt;/li&gt; &lt;li&gt;Высокая адгезия и прочность.&lt;/li&gt; &lt;li&gt;Образует твердый, эластичный, пр …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Применяется для ремонта, склеивания и герметизации изделий из черных и цветных металлов, а также других конструкционных материалов.</li> <li>Высокая прочность и долговечность. Быстрое отверждение.</li> <li>Устойчив к воде, маслам, щелочам и слабым растворам кислот.</li> <li>Не меняет цвет, не трескается, не дает усадку.</li> <li>Не проводит электрический ток. …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется для ремонта, склеивания и герметизации изделий из черных и цветных металлов, а также других конструкционных материалов.&lt;/li&gt; &lt;li&gt;Высокая прочность и долговечность. Быстрое отверждение.&lt;/li&gt; &lt;li&gt;Устойчив к воде, маслам, щелочам и слабым растворам кислот.&lt;/li&gt; &lt;li&gt;Не меняет цвет, не трескается, не дает усадку.&lt;/li&gt; &lt;li&gt;Не проводит электрический ток. …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Применяется для заполнения пустот и стыков, герметизации трубных соединений, тепло- и звукоизоляции.</li> <li>Высокий выход до 65 литров из баллона 850 г обеспечивает низкий расход материала и снижает общую стоимость монтажных работ по сравнению с бытовыми аналогами.</li> <li>Мелкопористая структура застывшей пены гарантирует высокую плотность шва, отличную те …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется для заполнения пустот и стыков, герметизации трубных соединений, тепло- и звукоизоляции.&lt;/li&gt; &lt;li&gt;Высокий выход до 65 литров из баллона 850 г обеспечивает низкий расход материала и снижает общую стоимость монтажных работ по сравнению с бытовыми аналогами.&lt;/li&gt; &lt;li&gt;Мелкопористая структура застывшей пены гарантирует высокую плотность шва, отличную те …</pre></details>
+</article>
+<article class="field">
+  <h3>Шаблон META KEYWORDS</h3>
+  <p class="meta"><span class="badge">IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]</span> <span class="badge">template_text</span> <span class="ratio">заполнено: 3/3</span></p>
+  
+  <ul class="plain"><li>пва клей, клей д3 водостойкий, клей для дерева пва</li><li>клей эпоксидный, клей для металла, эпоксидный клей холодная сварка</li><li>пена монтажная, пена полиуретановая, пена монтажная летняя</li></ul>
+</article>
+<article class="field">
+  <h3>Ключевики для поиска</h3>
+  <p class="meta"><span class="badge">PROP[506]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 3/3</span></p>
+  
+  <div class="rich">клей пва универсальный акфикс для фиксации для внутренних работ 10 кг в ведре в пластиковом ведре на фанеру поливинилхлорид для дерева для пластика для кожи д3 d3 водостойкий ведро для мебели столярный для ламината для паркета профессиональный белый без растворителей поливинилацетатный для кухонной мебели для производства</div>
+<details class="src"><summary>исходник</summary><pre>клей пва универсальный акфикс для фиксации для внутренних работ 10 кг в ведре в пластиковом ведре на фанеру поливинилхлорид для дерева для пластика для кожи д3 d3 водостойкий ведро для мебели столярный для ламината для паркета профессиональный белый без растворителей поливинилацетатный для кухонной мебели для производства</pre></details>
+<div class="rich">клей 57 гр эпоксидный на эпоксидной смоле пластилин пластилином акфикс мягкий холодная сварка в картридже для металла двухкомпонентный для труб для стали для радиаторов для ремонта эпоксидная смола для авто для алюминия для камня прочный клей для авто восстановление металла</div>
+<details class="src"><summary>исходник</summary><pre>клей 57 гр эпоксидный на эпоксидной смоле пластилин пластилином акфикс мягкий холодная сварка в картридже для металла двухкомпонентный для труб для стали для радиаторов для ремонта эпоксидная смола для авто для алюминия для камня прочный клей для авто восстановление металла</pre></details>
+<div class="rich">Пена монтажная пистолетная летняя увеличенный выход 65 л бул для строительства герметизация швов заполнение щелей для теплоизоляции звукоизоляции для окон и дверей профессиональная для утепления для ремонта с высоким выходом строительная для наружных работ для внутренних работ для лета для осени утеплитель под пистолет высокопроизводительная для бетона для дерева с низким расширением уплонительная …</div>
+<details class="src"><summary>исходник</summary><pre>Пена монтажная пистолетная летняя увеличенный выход 65 л бул для строительства герметизация швов заполнение щелей для теплоизоляции звукоизоляции для окон и дверей профессиональная для утепления для ремонта с высоким выходом строительная для наружных работ для внутренних работ для лета для осени утеплитель под пистолет высокопроизводительная для бетона для дерева с низким расширением уплонительная …</pre></details>
+</article>
+<h3>Дополнительные поля (часто заполняются в этой категории)</h3>
+<article class="field extra">
+  <h3>Артикул</h3>
+  <p class="meta"><span class="badge">PROP[104]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>AP310</li><li>EA105_1</li><li>PF65</li></ul>
+</article>
+<article class="field extra">
+  <h3>Код товара для поиска</h3>
+  <p class="meta"><span class="badge">PROP[555]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>WN00308918</li><li>WN00310451</li><li>WN00310456</li></ul>
+</article>
+<article class="field extra">
+  <h3>Количество компонентов</h3>
+  <p class="meta"><span class="badge">PROP[516]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/3</span></p>
+  <ul class="plain"><li>1</li><li>2</li></ul>
+</article>
+<article class="field extra">
+  <h3>Отображение остатков</h3>
+  <p class="meta"><span class="badge">PROP[644]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>1</li></ul>
+</article>
+<article class="field extra">
+  <h3>Тип клея</h3>
+  <p class="meta"><span class="badge">PROP[515]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/3</span></p>
+  <ul class="plain"><li>Водостойкий</li><li>Эпоксидный</li></ul>
+</article>
+<article class="field extra">
+  <h3>Штрих код</h3>
+  <p class="meta"><span class="badge">PROP[359]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>2200877146148</li><li>2200877146216</li><li>2200877147237</li></ul>
+</article>
+</section>
+<section id="cutting">
+<h2 class="cat">Резка (пильные диски, полотна) <small>(cutting, карточек: 2)</small></h2>
+<ul class="cards"><li>Диск пильный по дереву Fast CUT 156,5х12, 7 мм, 16Т, Stayer 3680-156-16</li><li>Полотна по дереву T301CD для электролобзика 90 мм 8TPI, T-хвостовик, Uragan 159473-4_z02, сталь HCS, 2 шт</li></ul>
+<article class="field">
+  <h3>Бренд</h3>
+  <p class="meta"><span class="badge">PROP[32]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <ul class="plain"><li>Stayer</li></ul>
+</article>
+<article class="field">
+  <h3>Длина (мм)</h3>
+  <p class="meta"><span class="badge">PROP[30]</span> <span class="badge">number</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>115</li></ul>
+</article>
+<article class="field absent">
+  <h3>Рабочая длина (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[311]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Диаметр (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[31]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>DIN <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[28]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ГОСТ <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[29]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ISO <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[332]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Шаг резьбы (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[80]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Форма головки <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[512]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Единицы измерения</h3>
+  <p class="meta"><span class="badge">PROP[33]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <ul class="plain"><li>шт</li><li>уп</li></ul>
+</article>
+<article class="field">
+  <h3>Вес (г)</h3>
+  <p class="meta"><span class="badge">PROP[49]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <ul class="plain"><li>240</li><li>200</li></ul>
+</article>
+<article class="field">
+  <h3>Материал</h3>
+  <p class="meta"><span class="badge">PROP[47]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <ul class="plain"><li>Вольфрамокобальтовый сплав ВК8</li><li>Углеродистая сталь</li></ul>
+</article>
+<article class="field">
+  <h3>Полное описание</h3>
+  <p class="meta"><span class="badge">DETAIL_TEXT</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <div class="rich"><p style="text-align: justify;"> Профессиональный пильный диск по дереву 156,5х12, 7 мм FAST CUT, Stayer 3680-156-16 применяется для мягких, твердых пород древесины, клееной фанеры, панелей, профильных досок и столярных работ. Подходит для поперечного и продольного реза. Специальные компенсационные прорези снижают внутреннее напряжение, возникающее при перегреве, что исключает деформацию диска. Ди …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Профессиональный пильный диск по дереву 156,5х12, 7 мм FAST CUT, Stayer 3680-156-16 применяется для мягких, твердых пород древесины, клееной фанеры, панелей, профильных досок и столярных работ. Подходит для поперечного и продольного реза. Специальные компенсационные прорези снижают внутреннее напряжение, возникающее при перегреве, что исключает деформацию диска. Ди …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Полотна по дереву T301CD 90х3 мм для электролобзика Uragan с Т-хвостовиком применяются на электрическом лобзике при резке пластика, древесины, фанеры, ДСП повышенной толщины. Изготовлены из высокоуглеродистой стали HCS — сочетают упругость и прочность, устойчивы к изгибу при интенсивной работе. Изготовлены на полностью автоматизированных производственных линиях с п …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Полотна по дереву T301CD 90х3 мм для электролобзика Uragan с Т-хвостовиком применяются на электрическом лобзике при резке пластика, древесины, фанеры, ДСП повышенной толщины. Изготовлены из высокоуглеродистой стали HCS — сочетают упругость и прочность, устойчивы к изгибу при интенсивной работе. Изготовлены на полностью автоматизированных производственных линиях с п …</pre></details>
+</article>
+<article class="field">
+  <h3>Особенности товара</h3>
+  <p class="meta"><span class="badge">PROP[468]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <div class="rich"><ul style="text-align: justify;"> <li>Применяется для мягких, твердых пород древесины, клееной фанеры, панелей, профильных досок и столярных работ.</li> <li> Технология Fast CUT — обеспечивает повышенную скорость резания за счёт оптимизированной геометрии зуба и агрессивного угла заточки.</li> <li>Твёрдосплавные напайки ВК8 — устойчивы к ударам по крепежу, не сколотятся при попадании в гвозди или …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется для мягких, твердых пород древесины, клееной фанеры, панелей, профильных досок и столярных работ.&lt;/li&gt; &lt;li&gt; Технология Fast CUT — обеспечивает повышенную скорость резания за счёт оптимизированной геометрии зуба и агрессивного угла заточки.&lt;/li&gt; &lt;li&gt;Твёрдосплавные напайки ВК8 — устойчивы к ударам по крепежу, не сколотятся при попадании в гвозди или …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Применяется на электрическом лобзике при резке пластика, древесины, фанеры, ДСП повышенной толщины.</li> <li>Рабочая длина 90 мм обеспечивает большую глубину реза, чем стандартные 75-мм полотна, подходит для очень толстых заготовок.</li> <li>Самый распространенный Т-хвостовик.</li> <li>Увеличенная длина полотна - работа с заготовками значительной толщины.</li> …</ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется на электрическом лобзике при резке пластика, древесины, фанеры, ДСП повышенной толщины.&lt;/li&gt; &lt;li&gt;Рабочая длина 90 мм обеспечивает большую глубину реза, чем стандартные 75-мм полотна, подходит для очень толстых заготовок.&lt;/li&gt; &lt;li&gt;Самый распространенный Т-хвостовик.&lt;/li&gt; &lt;li&gt;Увеличенная длина полотна - работа с заготовками значительной толщины.&lt;/li&gt; …</pre></details>
+</article>
+<article class="field">
+  <h3>Шаблон META KEYWORDS</h3>
+  <p class="meta"><span class="badge">IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]</span> <span class="badge">template_text</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <ul class="plain"><li>пильный диск, диск по дереву, диск пильный фаст</li><li>полотна по дереву, набор полотен для лобзика, набор полотен по дереву</li></ul>
+</article>
+<article class="field">
+  <h3>Ключевики для поиска</h3>
+  <p class="meta"><span class="badge">PROP[506]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 2/2</span></p>
+  
+  <div class="rich">диск по дереву двп дсп столярный пильный плоский зубья атб отрезной дял циркулярной пилы для древесины вк8 из карбида вольфрама для демонтажа для дсп для фанеры для клееной фанеры быстрый рез stayer</div>
+<details class="src"><summary>исходник</summary><pre>диск по дереву двп дсп столярный пильный плоский зубья атб отрезной дял циркулярной пилы для древесины вк8 из карбида вольфрама для демонтажа для дсп для фанеры для клееной фанеры быстрый рез stayer</pre></details>
+<div class="rich">пилка т-образный T-образный электролобзик ламинат фанера ДСП высокоуглеродистая сталь для грубого и чистового распиливания древесины ДВП пилка для лобзика для быстрого реза для чистого реза для фигурного реза T301CD 8 tpi для древесины для дерева для фанеры для пластика мдф крупный зуб быстрый рез uragan для пластика</div>
+<details class="src"><summary>исходник</summary><pre>пилка т-образный T-образный электролобзик ламинат фанера ДСП высокоуглеродистая сталь для грубого и чистового распиливания древесины ДВП пилка для лобзика для быстрого реза для чистого реза для фигурного реза T301CD 8 tpi для древесины для дерева для фанеры для пластика мдф крупный зуб быстрый рез uragan для пластика</pre></details>
+</article>
+<h3>Дополнительные поля (часто заполняются в этой категории)</h3>
+<article class="field extra">
+  <h3>Артикул</h3>
+  <p class="meta"><span class="badge">PROP[104]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>3680-156-16</li><li>159473-4_z02</li></ul>
+</article>
+<article class="field extra">
+  <h3>Диаметр диска (мм)</h3>
+  <p class="meta"><span class="badge">PROP[287]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>156,5</li></ul>
+</article>
+<article class="field extra">
+  <h3>Код товара для поиска</h3>
+  <p class="meta"><span class="badge">PROP[555]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>WN00297777</li><li>WN00304929</li></ul>
+</article>
+<article class="field extra">
+  <h3>Материал обработки</h3>
+  <p class="meta"><span class="badge">PROP[288]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>По дереву</li></ul>
+</article>
+<article class="field extra">
+  <h3>Набор</h3>
+  <p class="meta"><span class="badge">PROP[390]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>Да</li></ul>
+</article>
+<article class="field extra">
+  <h3>Назначение диска</h3>
+  <p class="meta"><span class="badge">PROP[477]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>Отрезной</li></ul>
+</article>
+<article class="field extra">
+  <h3>Отображение остатков</h3>
+  <p class="meta"><span class="badge">PROP[644]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>1</li></ul>
+</article>
+<article class="field extra">
+  <h3>Посадочный диаметр (мм)</h3>
+  <p class="meta"><span class="badge">PROP[289]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>12,7</li></ul>
+</article>
+<article class="field extra">
+  <h3>Тип пилки</h3>
+  <p class="meta"><span class="badge">PROP[222]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>по дереву</li></ul>
+</article>
+<article class="field extra">
+  <h3>Толщина диска (мм)</h3>
+  <p class="meta"><span class="badge">PROP[200]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>1,4</li></ul>
+</article>
+<article class="field extra">
+  <h3>Форма диска</h3>
+  <p class="meta"><span class="badge">PROP[290]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>Прямой</li></ul>
+</article>
+<article class="field extra">
+  <h3>Штрих код</h3>
+  <p class="meta"><span class="badge">PROP[359]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>4034229018795</li><li>403422915215402</li></ul>
+</article>
+</section>
+<section id="drills">
+<h2 class="cat">Свёрла и наборы свёрл <small>(drills, карточек: 3)</small></h2>
+<ul class="cards"><li>Набор сверл 4-12 мм Multi Construction, Hawera 202367, 7 штук</li><li>Сверло по металлу 13,8 мм с коническим хвостовиком и износостойким покрытием ГОСТ 10903-77, РИ, сталь Р6М5</li><li>Сверло по металлу 2,6 мм DIN 338 DMS DB-100260</li></ul>
+<article class="field">
+  <h3>Бренд</h3>
+  <p class="meta"><span class="badge">PROP[32]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 2/3</span></p>
+  
+  <ul class="plain"><li>Hawera</li><li>РИ</li></ul>
+</article>
+<article class="field">
+  <h3>Длина (мм)</h3>
+  <p class="meta"><span class="badge">PROP[30]</span> <span class="badge">number</span> <span class="ratio">заполнено: 1/3</span></p>
+  
+  <ul class="plain"><li>189</li></ul>
+</article>
+<article class="field">
+  <h3>Рабочая длина (мм)</h3>
+  <p class="meta"><span class="badge">PROP[311]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/3</span></p>
+  
+  <ul class="plain"><li>108</li></ul>
+</article>
+<article class="field">
+  <h3>Диаметр (мм)</h3>
+  <p class="meta"><span class="badge">PROP[31]</span> <span class="badge">number</span> <span class="ratio">заполнено: 1/3</span></p>
+  
+  <ul class="plain"><li>13,8</li></ul>
+</article>
+<article class="field absent">
+  <h3>DIN <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[28]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>ГОСТ</h3>
+  <p class="meta"><span class="badge">PROP[29]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/3</span></p>
+  
+  <ul class="plain"><li>10903-77</li></ul>
+</article>
+<article class="field absent">
+  <h3>ISO <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[332]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Шаг резьбы (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[80]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Форма головки <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[512]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Единицы измерения</h3>
+  <p class="meta"><span class="badge">PROP[33]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/3</span></p>
+  
+  <ul class="plain"><li>уп</li><li>шт</li></ul>
+</article>
+<article class="field">
+  <h3>Вес (г)</h3>
+  <p class="meta"><span class="badge">PROP[49]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/3</span></p>
+  
+  <ul class="plain"><li>1366</li></ul>
+</article>
+<article class="field absent">
+  <h3>Материал <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[47]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/3</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Полное описание</h3>
+  <p class="meta"><span class="badge">DETAIL_TEXT</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 2/3</span></p>
+  
+  <div class="rich"><p style="text-align: justify;"> Универсальный набор сверл 4-12 мм в металлическом боксе Hawera 202367 применяется для получения отверстий в конструкционной стали, твердой керамической плитке, бетоне В 35, алюминии, легких строительных материалах, многослойных материалах, древесине, кирпичной кладке, шифере, природном и искусственном камне, керамике с показателем склерометрической твердости до 8, …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Универсальный набор сверл 4-12 мм в металлическом боксе Hawera 202367 применяется для получения отверстий в конструкционной стали, твердой керамической плитке, бетоне В 35, алюминии, легких строительных материалах, многослойных материалах, древесине, кирпичной кладке, шифере, природном и искусственном камне, керамике с показателем склерометрической твердости до 8, …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Спиральное сверло по металлу 13,8 мм с износостойким покрытием и коническим хвостовиком, из быстрорежущей стали Р6М5 предназначено для обработки углеродистых легированных конструкционных сталей. Изготовлено из инструментальной быстрорежущей стали Р6М5 (6% вольфрама, 5% молибдена), которая обладает повышенным сопротивлением накаливанию и сохранят свои характеристики …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Спиральное сверло по металлу 13,8 мм с износостойким покрытием и коническим хвостовиком, из быстрорежущей стали Р6М5 предназначено для обработки углеродистых легированных конструкционных сталей. Изготовлено из инструментальной быстрорежущей стали Р6М5 (6% вольфрама, 5% молибдена), которая обладает повышенным сопротивлением накаливанию и сохранят свои характеристики …</pre></details>
+</article>
+<article class="field">
+  <h3>Особенности товара</h3>
+  <p class="meta"><span class="badge">PROP[468]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 2/3</span></p>
+  
+  <div class="rich"><ul style="text-align: justify;"> <li>Применяются для получения отверстий в конструкционной стали, твердой керамической плитке, бетоне В 35, алюминии, легких строительных материалах, многослойных материалах, древесине, кирпичной кладке, шифере, природном и искусственном камне, керамике с показателем склерометрической твердости до 8, известняке.</li> <li>Подточка главной режущей кромки для точного …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяются для получения отверстий в конструкционной стали, твердой керамической плитке, бетоне В 35, алюминии, легких строительных материалах, многослойных материалах, древесине, кирпичной кладке, шифере, природном и искусственном камне, керамике с показателем склерометрической твердости до 8, известняке.&lt;/li&gt; &lt;li&gt;Подточка главной режущей кромки для точного …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Используется для обработки углеродистых легированных конструкционных сталей.</li> <li>Подходит для использования на сверлильных и токарных станках.</li> <li>Качественная заточка вершины сверла в 118° обеспечивает идеальное центрирование.</li> <li>Сталь Р6М5 — обеспечивает высокую износостойкость, термостойкость (до 600 °C) и долгий срок службы даже при тяжёлых …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Используется для обработки углеродистых легированных конструкционных сталей.&lt;/li&gt; &lt;li&gt;Подходит для использования на сверлильных и токарных станках.&lt;/li&gt; &lt;li&gt;Качественная заточка вершины сверла в 118° обеспечивает идеальное центрирование.&lt;/li&gt; &lt;li&gt;Сталь Р6М5 — обеспечивает высокую износостойкость, термостойкость (до 600 °C) и долгий срок службы даже при тяжёлых …</pre></details>
+</article>
+<article class="field">
+  <h3>Шаблон META KEYWORDS</h3>
+  <p class="meta"><span class="badge">IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]</span> <span class="badge">template_text</span> <span class="ratio">заполнено: 3/3</span></p>
+  <p class="note">One or more cards still carry the unedited default template placeholder ({=...}); not real keywords.</p>
+  <ul class="plain"><li>набор сверл по металлу, сверло универсальное, сверла по металлу набором</li><li>сверло по металлу, сверло морзе, сверло коническое</li><li>{=lower this.Name}</li></ul>
+</article>
+<article class="field">
+  <h3>Ключевики для поиска</h3>
+  <p class="meta"><span class="badge">PROP[506]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 2/3</span></p>
+  
+  <div class="rich">набор сверл по металлу в металлическом боксе из конструкционной стали 7 штук сверла набором профессионал для ремонта для мастерской для дрели универсальный с цилиндрическим хвостовиком в жестяной коробке металлический бокс универсальные по керамике по керамограниту твердосплавные для плитки для бетона без сколов для ремонта</div>
+<details class="src"><summary>исходник</summary><pre>набор сверл по металлу в металлическом боксе из конструкционной стали 7 штук сверла набором профессионал для ремонта для мастерской для дрели универсальный с цилиндрическим хвостовиком в жестяной коробке металлический бокс универсальные по керамике по керамограниту твердосплавные для плитки для бетона без сколов для ремонта</pre></details>
+<div class="rich">сверло спиральное по стали быстрорежущая в форме спирали коническое конусное длинное удлиненное стальное из стали р6м5 из быстрорежущей стали для сверления глубоких отверстий для производства для быта для строительных работ для мавшиностроения для станков конус морзе для металлов износостойкое с износостойким покрытием</div>
+<details class="src"><summary>исходник</summary><pre>сверло спиральное по стали быстрорежущая в форме спирали коническое конусное длинное удлиненное стальное из стали р6м5 из быстрорежущей стали для сверления глубоких отверстий для производства для быта для строительных работ для мавшиностроения для станков конус морзе для металлов износостойкое с износостойким покрытием</pre></details>
+</article>
+<h3>Дополнительные поля (часто заполняются в этой категории)</h3>
+<article class="field extra">
+  <h3>Артикул</h3>
+  <p class="meta"><span class="badge">PROP[104]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>202367</li><li>ri.159.1245</li><li>DB-100260</li></ul>
+</article>
+<article class="field extra">
+  <h3>В наличии</h3>
+  <p class="meta"><span class="badge">PROP[802]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 2/3</span></p>
+  <ul class="plain"><li>Y</li></ul>
+</article>
+<article class="field extra">
+  <h3>Код товара для поиска</h3>
+  <p class="meta"><span class="badge">PROP[555]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>WN00311203</li><li>WN00304138</li><li>WN00292110</li></ul>
+</article>
+<article class="field extra">
+  <h3>Материал сверла</h3>
+  <p class="meta"><span class="badge">PROP[316]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/3</span></p>
+  <ul class="plain"><li>Сталь 60</li><li>Р6М5</li></ul>
+</article>
+<article class="field extra">
+  <h3>Назначение сверла</h3>
+  <p class="meta"><span class="badge">PROP[317]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/3</span></p>
+  <ul class="plain"><li>Дерево</li><li>Керамика/плитка/кафель</li><li>Бетон/кирпич</li></ul>
+</article>
+<article class="field extra">
+  <h3>Отображение остатков</h3>
+  <p class="meta"><span class="badge">PROP[644]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>1</li></ul>
+</article>
+<article class="field extra">
+  <h3>Тип хвостовика</h3>
+  <p class="meta"><span class="badge">PROP[299]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/3</span></p>
+  <ul class="plain"><li>Цилиндрический</li><li>Конусный</li></ul>
+</article>
+<article class="field extra">
+  <h3>Тип/форма сверла</h3>
+  <p class="meta"><span class="badge">PROP[315]</span> <span class="badge">select</span> <span class="ratio">заполнено: 2/3</span></p>
+  <ul class="plain"><li>Спиральное</li></ul>
+</article>
+<article class="field extra">
+  <h3>Штрих код</h3>
+  <p class="meta"><span class="badge">PROP[359]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/3</span></p>
+  <ul class="plain"><li>4014468039935</li><li>2200876970430</li><li>2200877023715</li></ul>
+</article>
+</section>
+<section id="fasteners">
+<h2 class="cat">Крепёж (болты) <small>(fasteners, карточек: 2)</small></h2>
+<ul class="cards"><li>Болт 20х155 с Т-образной головкой DIN 186 к станочным пазам, класс прочности 10.9, сталь без покрытия</li><li>Болт ш/гр UNC 1 1/2&quot; - 6 х 4 1/2 DIN 933 Gr8</li></ul>
+<article class="field absent">
+  <h3>Бренд <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[32]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Длина (мм)</h3>
+  <p class="meta"><span class="badge">PROP[30]</span> <span class="badge">number</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>155</li></ul>
+</article>
+<article class="field absent">
+  <h3>Рабочая длина (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[311]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Диаметр (мм)</h3>
+  <p class="meta"><span class="badge">PROP[31]</span> <span class="badge">number</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>20</li></ul>
+</article>
+<article class="field">
+  <h3>DIN</h3>
+  <p class="meta"><span class="badge">PROP[28]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>186</li></ul>
+</article>
+<article class="field">
+  <h3>ГОСТ</h3>
+  <p class="meta"><span class="badge">PROP[29]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>13152-67</li></ul>
+</article>
+<article class="field absent">
+  <h3>ISO <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[332]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Шаг резьбы (мм)</h3>
+  <p class="meta"><span class="badge">PROP[80]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>2,5</li></ul>
+</article>
+<article class="field">
+  <h3>Форма головки</h3>
+  <p class="meta"><span class="badge">PROP[512]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>Т-образная</li></ul>
+</article>
+<article class="field">
+  <h3>Единицы измерения</h3>
+  <p class="meta"><span class="badge">PROP[33]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>шт</li></ul>
+</article>
+<article class="field absent">
+  <h3>Вес (г) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[49]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/2</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Материал</h3>
+  <p class="meta"><span class="badge">PROP[47]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <ul class="plain"><li>Сталь</li></ul>
+</article>
+<article class="field">
+  <h3>Полное описание</h3>
+  <p class="meta"><span class="badge">DETAIL_TEXT</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <div class="rich"><p style="text-align: justify;"> Болт станочный с Т-образной головкой DIN 186 с классом прочности 10.9 – надежное решение для пазового крепления. Это специализированный крепеж, предназначенный для фиксации заготовок, оснастки и компонентов оборудования на столах, плитах и в станинах промышленного оборудования, оснащенных Т-образными пазами. Он широко используется в: </p> </div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Болт станочный с Т-образной головкой DIN 186 с классом прочности 10.9 – надежное решение для пазового крепления. Это специализированный крепеж, предназначенный для фиксации заготовок, оснастки и компонентов оборудования на столах, плитах и в станинах промышленного оборудования, оснащенных Т-образными пазами. Он широко используется в: &lt;/p&gt; &lt;ul style=&quot;text-align: jus …</pre></details>
+</article>
+<article class="field">
+  <h3>Особенности товара</h3>
+  <p class="meta"><span class="badge">PROP[468]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <div class="rich"><ul style="text-align: justify;"> <li>Применяется для фиксации деталей на столах обрабатывающих станков. </li> <li> Стандарт: DIN 186 (с прямоугольной Т-образной головкой и квадратным подголовником).</li> <li>Для станочных пазов в соответствии с DIN 649.</li> <li> Стандартная метрическая резьба, допуск 8g.</li> <li>класс прочности 10.9 позволяет выдерживать значительные силы резания и вибрационные …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется для фиксации деталей на столах обрабатывающих станков. &lt;/li&gt; &lt;li&gt; Стандарт: DIN 186 (с прямоугольной Т-образной головкой и квадратным подголовником).&lt;/li&gt; &lt;li&gt;Для станочных пазов в соответствии с DIN 649.&lt;/li&gt; &lt;li&gt; Стандартная метрическая резьба, допуск 8g.&lt;/li&gt; &lt;li&gt;класс прочности 10.9 позволяет выдерживать значительные силы резания и вибрационные …</pre></details>
+</article>
+<article class="field">
+  <h3>Шаблон META KEYWORDS</h3>
+  <p class="meta"><span class="badge">IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]</span> <span class="badge">template_text</span> <span class="ratio">заполнено: 2/2</span></p>
+  <p class="note">One or more cards still carry the unedited default template placeholder ({=...}); not real keywords.</p>
+  <ul class="plain"><li>Болт с Т-образной головкой, болт к станочным пазам, болт DIN 186</li><li>{=lower this.Name}</li></ul>
+</article>
+<article class="field">
+  <h3>Ключевики для поиска</h3>
+  <p class="meta"><span class="badge">PROP[506]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 1/2</span></p>
+  
+  <div class="rich">ГОСТ 13152-67 din 188 din 261 din 787 Т-болт винт пазовый с прямоугольной головкой с квадратным подголовником неполная резьба черный черненый оксидированный для станка фиксации заготовок без покрытия квадратный для станков для прихватов черный 10.9 высокопрочный станочный для металлообработки</div>
+<details class="src"><summary>исходник</summary><pre>ГОСТ 13152-67 din 188 din 261 din 787 Т-болт винт пазовый с прямоугольной головкой с квадратным подголовником неполная резьба черный черненый оксидированный для станка фиксации заготовок без покрытия квадратный для станков для прихватов черный 10.9 высокопрочный станочный для металлообработки</pre></details>
+</article>
+<h3>Дополнительные поля (часто заполняются в этой категории)</h3>
+<article class="field extra">
+  <h3>Артикул</h3>
+  <p class="meta"><span class="badge">PROP[104]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>186 20 155 109 бп</li><li>451060</li></ul>
+</article>
+<article class="field extra">
+  <h3>В наличии</h3>
+  <p class="meta"><span class="badge">PROP[802]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>Y</li></ul>
+</article>
+<article class="field extra">
+  <h3>Класс прочности</h3>
+  <p class="meta"><span class="badge">PROP[81]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>10.9</li></ul>
+</article>
+<article class="field extra">
+  <h3>Код товара для поиска</h3>
+  <p class="meta"><span class="badge">PROP[555]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>WN00310975</li><li>WN00258668</li></ul>
+</article>
+<article class="field extra">
+  <h3>Отображение остатков</h3>
+  <p class="meta"><span class="badge">PROP[644]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>1</li></ul>
+</article>
+<article class="field extra">
+  <h3>Размер шага резьбы</h3>
+  <p class="meta"><span class="badge">PROP[601]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>Крупный (обычный)</li></ul>
+</article>
+<article class="field extra">
+  <h3>Старая цена</h3>
+  <p class="meta"><span class="badge">PROP[344]</span> <span class="badge">text</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>11682</li></ul>
+</article>
+<article class="field extra">
+  <h3>Тип</h3>
+  <p class="meta"><span class="badge">PROP[125]</span> <span class="badge">select</span> <span class="ratio">заполнено: 1/2</span></p>
+  <ul class="plain"><li>Болт</li></ul>
+</article>
+<article class="field extra">
+  <h3>Штрих код</h3>
+  <p class="meta"><span class="badge">PROP[359]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/2</span></p>
+  <ul class="plain"><li>2200876633625</li><li>2200876886991</li></ul>
+</article>
+</section>
+<section id="hand-tools">
+<h2 class="cat">Ручной инструмент и измерения <small>(hand-tools, карточек: 6)</small></h2>
+<ul class="cards"><li>Заклепочник вытяжной двуручный (3.2-6.4 мм) 440 мм, усиленный, FIT 32058</li><li>Пистолет скелетный для герметика ДОКА 310 мм, ЗУБР PROF 06632</li><li>Рулетка BIG T 5 м, SOLA 50021301</li><li>Пресс-клещи ТН 16 REMS</li><li>Уровень алюминиевый усил. 200см, 3 глазка NEO 71-037</li><li>Штангенциркуль 150мм/0,2мм пластик 19815 MOS FIT</li></ul>
+<article class="field">
+  <h3>Бренд</h3>
+  <p class="meta"><span class="badge">PROP[32]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 3/6</span></p>
+  
+  <ul class="plain"><li>FIT</li><li>ЗУБР</li><li>SOLA</li></ul>
+</article>
+<article class="field">
+  <h3>Длина (мм)</h3>
+  <p class="meta"><span class="badge">PROP[30]</span> <span class="badge">number</span> <span class="ratio">заполнено: 1/6</span></p>
+  
+  <ul class="plain"><li>340</li></ul>
+</article>
+<article class="field absent">
+  <h3>Рабочая длина (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[311]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/6</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Диаметр (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[31]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/6</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>DIN <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[28]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/6</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ГОСТ <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[29]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/6</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ISO <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[332]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/6</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Шаг резьбы (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[80]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/6</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Форма головки <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[512]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/6</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Единицы измерения</h3>
+  <p class="meta"><span class="badge">PROP[33]</span> <span class="badge">select</span> <span class="ratio">заполнено: 3/6</span></p>
+  
+  <ul class="plain"><li>шт</li></ul>
+</article>
+<article class="field">
+  <h3>Вес (г)</h3>
+  <p class="meta"><span class="badge">PROP[49]</span> <span class="badge">text</span> <span class="ratio">заполнено: 3/6</span></p>
+  
+  <ul class="plain"><li>1440</li><li>230</li><li>100</li></ul>
+</article>
+<article class="field">
+  <h3>Материал</h3>
+  <p class="meta"><span class="badge">PROP[47]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 2/6</span></p>
+  
+  <ul class="plain"><li>Нейлон</li><li>Сталь</li></ul>
+</article>
+<article class="field">
+  <h3>Полное описание</h3>
+  <p class="meta"><span class="badge">DETAIL_TEXT</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 3/6</span></p>
+  
+  <div class="rich"><p style="text-align: justify;"> Двуручный силовой заклепочник 440 мм для вытяжных заклепок FIT 32058 предназначен для крепления вытяжных заклепок диаметром 3.2, 4.0, 4.8, 6.0, 6.4 мм из алюминия, стали и нержавеющей стали. Корпус изготовлен из инструментальной стали, которая выдерживает большие нагрузки и обеспечивает долгий срок службы. Ручки силового двуручного заклепочника обрезинены, что обес …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Двуручный силовой заклепочник 440 мм для вытяжных заклепок FIT 32058 предназначен для крепления вытяжных заклепок диаметром 3.2, 4.0, 4.8, 6.0, 6.4 мм из алюминия, стали и нержавеющей стали. Корпус изготовлен из инструментальной стали, которая выдерживает большие нагрузки и обеспечивает долгий срок службы. Ручки силового двуручного заклепочника обрезинены, что обес …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Пистолетный скелет ДОКА для герметика 310 мм, ЗУБР PROF 06632 применяется с герметиками и клеевыми составами, упакованными в картриджи. Подходит для работы с картриджами объемом 310 мл, имеет прочный корпус из армированного нейлона. Данная спецификация обеспечивает легкость и надежность конструкции пистолета при использовании. Современные пистолеты для герметика не …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Пистолетный скелет ДОКА для герметика 310 мм, ЗУБР PROF 06632 применяется с герметиками и клеевыми составами, упакованными в картриджи. Подходит для работы с картриджами объемом 310 мл, имеет прочный корпус из армированного нейлона. Данная спецификация обеспечивает легкость и надежность конструкции пистолета при использовании. Современные пистолеты для герметика не …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Строительная рулетка длиной 5 м SOLA BIG T 50021301 предназначена для проведения измерительных и разметочных высокоточных профессиональных работ. Стальная лента шириной 19 мм имеет антибликовую поверхность желтого цвета для быстрых и точных измерений. Материал изготовления стопора гарантирует сохранение тормозной силы в течение всего срока службы рулетки. Скользящи …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Строительная рулетка длиной 5 м SOLA BIG T 50021301 предназначена для проведения измерительных и разметочных высокоточных профессиональных работ. Стальная лента шириной 19 мм имеет антибликовую поверхность желтого цвета для быстрых и точных измерений. Материал изготовления стопора гарантирует сохранение тормозной силы в течение всего срока службы рулетки. Скользящи …</pre></details>
+</article>
+<article class="field">
+  <h3>Особенности товара</h3>
+  <p class="meta"><span class="badge">PROP[468]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 3/6</span></p>
+  
+  <div class="rich"><ul style="text-align: justify;"> <li>Предназначен для крепления вытяжных заклепок диаметром 3.2, 4.0, 4.8, 6.0, 6.4 мм из алюминия, стали и нержавеющей стали.</li> <li>Оптимизирован именно под диапазон 3.2–4.8 мм, обеспечивая идеальную геометрию захвата и разрыва для крупных стержней.</li> <li>Рукоятки из ПВХ обеспечивают комфортный захват и предотвращают проскальзывание при работе.</li> <li>Усил …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Предназначен для крепления вытяжных заклепок диаметром 3.2, 4.0, 4.8, 6.0, 6.4 мм из алюминия, стали и нержавеющей стали.&lt;/li&gt; &lt;li&gt;Оптимизирован именно под диапазон 3.2–4.8 мм, обеспечивая идеальную геометрию захвата и разрыва для крупных стержней.&lt;/li&gt; &lt;li&gt;Рукоятки из ПВХ обеспечивают комфортный захват и предотвращают проскальзывание при работе.&lt;/li&gt; &lt;li&gt;Усил …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Применяется с герметиками и клеевыми составами, упакованными в картриджи 310 мл.</li> <li>Скелетная конструкция «ДОКА» — максимальная жёсткость и долговечность при минимальном весе (на 30 % легче цельнокорпусных аналогов). </li> <li>Коэффициент подачи 10:1 — обеспечивает высокое давление даже при вязких составах (например, битумных мастиках или зимних герметик …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется с герметиками и клеевыми составами, упакованными в картриджи 310 мл.&lt;/li&gt; &lt;li&gt;Скелетная конструкция «ДОКА» — максимальная жёсткость и долговечность при минимальном весе (на 30 % легче цельнокорпусных аналогов). &lt;/li&gt; &lt;li&gt;Коэффициент подачи 10:1 — обеспечивает высокое давление даже при вязких составах (например, битумных мастиках или зимних герметик …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Применяется для проведения измерительных и разметочных высокоточных профессиональных работ.</li> <li>1-й класс точности ЕС превосходит большинство бытовых (2-й класс) рулеток, что минимизирует погрешность измерений и критически важно для профессиональных работ.</li> <li>Корпус из двухкомпонентного пластика повышенной прочности, протестированный на падения с вы …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется для проведения измерительных и разметочных высокоточных профессиональных работ.&lt;/li&gt; &lt;li&gt;1-й класс точности ЕС превосходит большинство бытовых (2-й класс) рулеток, что минимизирует погрешность измерений и критически важно для профессиональных работ.&lt;/li&gt; &lt;li&gt;Корпус из двухкомпонентного пластика повышенной прочности, протестированный на падения с вы …</pre></details>
+</article>
+<article class="field">
+  <h3>Шаблон META KEYWORDS</h3>
+  <p class="meta"><span class="badge">IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]</span> <span class="badge">template_text</span> <span class="ratio">заполнено: 4/6</span></p>
+  <p class="note">One or more cards still carry the unedited default template placeholder ({=...}); not real keywords.</p>
+  <ul class="plain"><li>заклепочник, вытяжной заклепочник, заклепочный двуручный</li><li>пистолет для герметика, пистолет для герметика 310 мл, пистолет к герметику</li><li>строительная рулетка, измерительная рулетка, рулетка 5 м</li><li>{=lower this.Name}</li></ul>
+</article>
+<article class="field">
+  <h3>Ключевики для поиска</h3>
+  <p class="meta"><span class="badge">PROP[506]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 3/6</span></p>
+  
+  <div class="rich">заклепочник вытяжной для заклепок универсальный фит с контейнером механический ручной для заклепок для автосервиса для ремонта авто для металлоконструкций для установки заклепок до 6 мм литой пластиковые рукоятки с насадками усиленный для монтажа для алюминиевых заклепок для стальных заклепок 440 мм двуручный без ключа</div>
+<details class="src"><summary>исходник</summary><pre>заклепочник вытяжной для заклепок универсальный фит с контейнером механический ручной для заклепок для автосервиса для ремонта авто для металлоконструкций для установки заклепок до 6 мм литой пластиковые рукоятки с насадками усиленный для монтажа для алюминиевых заклепок для стальных заклепок 440 мм двуручный без ключа</pre></details>
+<div class="rich">пистолет для герметика дока зубр скелетный из армированного нейлона нейлоновый пластиковый профессиональный 310 мл для монтажной пены для картриджей прочный усиленный с пружиной стальной поршень жесткий 10:1 механический</div>
+<details class="src"><summary>исходник</summary><pre>пистолет для герметика дока зубр скелетный из армированного нейлона нейлоновый пластиковый профессиональный 310 мл для монтажной пены для картриджей прочный усиленный с пружиной стальной поршень жесткий 10:1 механический</pre></details>
+<div class="rich">строительная рулетка измерительная 5 метров 500 см для измерения профессиональная стальная ударопрочный корпус с откидывающимся хвостиком шириной 19 мм для высокотных работ для работы с металлом для производства со стопором</div>
+<details class="src"><summary>исходник</summary><pre>строительная рулетка измерительная 5 метров 500 см для измерения профессиональная стальная ударопрочный корпус с откидывающимся хвостиком шириной 19 мм для высокотных работ для работы с металлом для производства со стопором</pre></details>
+</article>
+<h3>Дополнительные поля (часто заполняются в этой категории)</h3>
+<article class="field extra">
+  <h3>Артикул</h3>
+  <p class="meta"><span class="badge">PROP[104]</span> <span class="badge">text</span> <span class="ratio">заполнено: 6/6</span></p>
+  <ul class="plain"><li>32058</li><li>06632</li><li>50021301</li></ul>
+</article>
+<article class="field extra">
+  <h3>Код товара для поиска</h3>
+  <p class="meta"><span class="badge">PROP[555]</span> <span class="badge">text</span> <span class="ratio">заполнено: 6/6</span></p>
+  <ul class="plain"><li>WN00308252</li><li>WN00297609</li><li>WN00298408</li></ul>
+</article>
+<article class="field extra">
+  <h3>Отображение остатков</h3>
+  <p class="meta"><span class="badge">PROP[644]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 6/6</span></p>
+  <ul class="plain"><li>1</li></ul>
+</article>
+<article class="field extra">
+  <h3>Штрих код</h3>
+  <p class="meta"><span class="badge">PROP[359]</span> <span class="badge">text</span> <span class="ratio">заполнено: 6/6</span></p>
+  <ul class="plain"><li>8404880320586</li><li>2200193623323</li><li>2200876854136</li></ul>
+</article>
+</section>
+<section id="misc-consumables">
+<h2 class="cat">Разное (расходники, защита, маркировка) <small>(misc-consumables, карточек: 4)</small></h2>
+<ul class="cards"><li>Корщетка-колесо с наклоном для УШМ 125 мм М14, латунированная проволока, FIT 39052</li><li>Маркер перманентный 1,2-4,5 мм с подкачкой чернил Maxiflo, Pentel NLF60-C, синий</li><li>Очки монтажника защитные OM-08, KBT 79689</li><li>Трубка термоусадочная ТТ-(6х) 33/5,5х1.2 м, KBT 65753, черная</li></ul>
+<article class="field">
+  <h3>Бренд</h3>
+  <p class="meta"><span class="badge">PROP[32]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 4/4</span></p>
+  
+  <ul class="plain"><li>FIT</li><li>Pentel</li><li>КВТ</li></ul>
+</article>
+<article class="field absent">
+  <h3>Длина (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[30]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/4</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Рабочая длина (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[311]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/4</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Диаметр (мм)</h3>
+  <p class="meta"><span class="badge">PROP[31]</span> <span class="badge">number</span> <span class="ratio">заполнено: 1/4</span></p>
+  
+  <ul class="plain"><li>125</li></ul>
+</article>
+<article class="field absent">
+  <h3>DIN <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[28]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/4</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ГОСТ <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[29]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/4</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>ISO <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[332]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/4</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Шаг резьбы (мм) <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[80]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/4</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field absent">
+  <h3>Форма головки <span class="absent-label">нет в категории</span></h3>
+  <p class="meta"><span class="badge">PROP[512]</span> <span class="badge">unknown</span> <span class="ratio">заполнено: 0/4</span></p>
+  
+  <p class="noex">— примеров нет —</p>
+</article>
+<article class="field">
+  <h3>Единицы измерения</h3>
+  <p class="meta"><span class="badge">PROP[33]</span> <span class="badge">select</span> <span class="ratio">заполнено: 4/4</span></p>
+  
+  <ul class="plain"><li>шт</li></ul>
+</article>
+<article class="field">
+  <h3>Вес (г)</h3>
+  <p class="meta"><span class="badge">PROP[49]</span> <span class="badge">text</span> <span class="ratio">заполнено: 4/4</span></p>
+  
+  <ul class="plain"><li>240</li><li>20</li><li>40</li><li>176</li></ul>
+</article>
+<article class="field">
+  <h3>Материал</h3>
+  <p class="meta"><span class="badge">PROP[47]</span> <span class="badge">element_link</span> <span class="ratio">заполнено: 2/4</span></p>
+  
+  <ul class="plain"><li>Поликарбонат</li><li>Полиолефин</li></ul>
+</article>
+<article class="field">
+  <h3>Полное описание</h3>
+  <p class="meta"><span class="badge">DETAIL_TEXT</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 4/4</span></p>
+  
+  <div class="rich"><p style="text-align: justify;"> Дисковая щетка (корщетка) для УШМ 125 мм с латунированной стальной проволокой FIT 39052 применяется на УШМ для обработки дерева и металла, снятия краски и ржавчины. Особенность конструкции — наклонное расположение щетины (обычно 30–45°) — обеспечивает: равномерный прижим по всей рабочей поверхности, улучшенный отвод пыли и шлама, снижение вибрации и риск повреждени …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Дисковая щетка (корщетка) для УШМ 125 мм с латунированной стальной проволокой FIT 39052 применяется на УШМ для обработки дерева и металла, снятия краски и ржавчины. Особенность конструкции — наклонное расположение щетины (обычно 30–45°) — обеспечивает: равномерный прижим по всей рабочей поверхности, улучшенный отвод пыли и шлама, снижение вибрации и риск повреждени …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Перманентный маркер синий Pentel серия Maxiflo NLF60-C с жидкими чернилами и кнопкой для подкачки чернил применяется на любой поверхности: дерево, резина, металл, бумага, стекло. Особенность конструкции — система подкачки чернил с помощью кнопки на корпусе: при нажатии чернила под давлением поступают к наконечнику, обеспечивая насыщенную линию даже при исчерпанном …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Перманентный маркер синий Pentel серия Maxiflo NLF60-C с жидкими чернилами и кнопкой для подкачки чернил применяется на любой поверхности: дерево, резина, металл, бумага, стекло. Особенность конструкции — система подкачки чернил с помощью кнопки на корпусе: при нажатии чернила под давлением поступают к наконечнику, обеспечивая насыщенную линию даже при исчерпанном …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Защитные очки монтажника модели ОМ-08 КВТ 79689 предназначены для надежной защиты глаз спереди, с боков и сверху от механических воздействий и УФ-излучения, при проведении работ требующих высокой точности, в условиях недостаточного освещения, повышают видимость и контрастность. Изготовлены из ударопрочного поликарбоната, устойчивого к низкоэнергетическим ударам (до …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Защитные очки монтажника модели ОМ-08 КВТ 79689 предназначены для надежной защиты глаз спереди, с боков и сверху от механических воздействий и УФ-излучения, при проведении работ требующих высокой точности, в условиях недостаточного освещения, повышают видимость и контрастность. Изготовлены из ударопрочного поликарбоната, устойчивого к низкоэнергетическим ударам (до …</pre></details>
+<div class="rich"><p style="text-align: justify;"> Трубка термоусаживаемая черная ТТ-(6х) 33/5,5х1.2 м, KBT 65753 с коэффициентом усадки 6:1 применяется для герметизации, изоляции и защиты от коррозии в электроэнергетике, нефтегазовой и других отраслях промышленности. Относится к классу клеевых (с внутренним термоплавким клеевым слоем). После нагрева трубка равномерно усаживается в 6 раз по диаметру, а расплавленны …</p></div>
+<details class="src"><summary>исходник</summary><pre>&lt;p style=&quot;text-align: justify;&quot;&gt; Трубка термоусаживаемая черная ТТ-(6х) 33/5,5х1.2 м, KBT 65753 с коэффициентом усадки 6:1 применяется для герметизации, изоляции и защиты от коррозии в электроэнергетике, нефтегазовой и других отраслях промышленности. Относится к классу клеевых (с внутренним термоплавким клеевым слоем). После нагрева трубка равномерно усаживается в 6 раз по диаметру, а расплавленны …</pre></details>
+</article>
+<article class="field">
+  <h3>Особенности товара</h3>
+  <p class="meta"><span class="badge">PROP[468]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 4/4</span></p>
+  
+  <div class="rich"><ul style="text-align: justify;"> <li>Применяется на УШМ для обработки дерева и металла, снятия краски и ржавчины.</li> <li>Латунированное покрытие защищает рабочую часть щетки от коррозии.</li> <li>Изготовлена из высокопрочной стали, устойчивой к механическим нагрузкам и деформации.</li> <li>Дисковая форма обеспечивает равномерную и эффективную обработку поверхности, включая труднодоступные места …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется на УШМ для обработки дерева и металла, снятия краски и ржавчины.&lt;/li&gt; &lt;li&gt;Латунированное покрытие защищает рабочую часть щетки от коррозии.&lt;/li&gt; &lt;li&gt;Изготовлена из высокопрочной стали, устойчивой к механическим нагрузкам и деформации.&lt;/li&gt; &lt;li&gt;Дисковая форма обеспечивает равномерную и эффективную обработку поверхности, включая труднодоступные места …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Применяется для записи информации практически на любой поверхности: дерево, резина, металл, бумага, стекло.</li> <li>Уникальная система подкачки — кнопка подаёт свежие чернила в наконечник, увеличивая ресурс маркера на 30–50% по сравнению с классическими аналогами.</li> <li>Перманентные чернила водо- и светостойкие, не смазываются, подходят для долгосрочной ма …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяется для записи информации практически на любой поверхности: дерево, резина, металл, бумага, стекло.&lt;/li&gt; &lt;li&gt;Уникальная система подкачки — кнопка подаёт свежие чернила в наконечник, увеличивая ресурс маркера на 30–50% по сравнению с классическими аналогами.&lt;/li&gt; &lt;li&gt;Перманентные чернила водо- и светостойкие, не смазываются, подходят для долгосрочной ма …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Предназначены для надежной защиты глаз спереди, с боков и сверху от механических воздействий и УФ-излучения, при проведении работ требующих высокой точности, в условиях недостаточного освещения, повышают видимость и контрастность.</li> <li>Жёлтые линзы — повышают контраст и остроту зрения в сумерках и при работе с искусственным освещением (например, светодиодн …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Предназначены для надежной защиты глаз спереди, с боков и сверху от механических воздействий и УФ-излучения, при проведении работ требующих высокой точности, в условиях недостаточного освещения, повышают видимость и контрастность.&lt;/li&gt; &lt;li&gt;Жёлтые линзы — повышают контраст и остроту зрения в сумерках и при работе с искусственным освещением (например, светодиодн …</pre></details>
+<div class="rich"><ul style="text-align: justify;"> <li>Применяются для герметизации, изоляции и защиты от коррозии в электроэнергетике, нефтегазовой и других отраслях промышленности.</li> <li>Высокий коэффициент усадки 6:1 — позволяет использовать одну трубку для широкого диапазона диаметров (от 33 мм до 5,5 мм), включая соединения «конус-в-гнездо».</li> <li>Внутренний термоплавкий клей — создаёт 100 % герметичнос …</li></ul></div>
+<details class="src"><summary>исходник</summary><pre>&lt;ul style=&quot;text-align: justify;&quot;&gt; &lt;li&gt;Применяются для герметизации, изоляции и защиты от коррозии в электроэнергетике, нефтегазовой и других отраслях промышленности.&lt;/li&gt; &lt;li&gt;Высокий коэффициент усадки 6:1 — позволяет использовать одну трубку для широкого диапазона диаметров (от 33 мм до 5,5 мм), включая соединения «конус-в-гнездо».&lt;/li&gt; &lt;li&gt;Внутренний термоплавкий клей — создаёт 100 % герметичнос …</pre></details>
+</article>
+<article class="field">
+  <h3>Шаблон META KEYWORDS</h3>
+  <p class="meta"><span class="badge">IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]</span> <span class="badge">template_text</span> <span class="ratio">заполнено: 4/4</span></p>
+  
+  <ul class="plain"><li>стальная щетка, щетка-крацовка фит, щетка насадка для ушм</li><li>маркер, маркер для досок, маркер с жидкими чернилами</li><li>защитные очки, очки монтажника, очки квт</li><li>термоусадочные трубки, термоусадочные трубки черные, трубки термо тт</li></ul>
+</article>
+<article class="field">
+  <h3>Ключевики для поиска</h3>
+  <p class="meta"><span class="badge">PROP[506]</span> <span class="badge">html_text</span> <span class="ratio">заполнено: 4/4</span></p>
+  
+  <div class="rich">щетка из стали стальная из проволоки для удаления ржавчины для удаления краски металлическая для дерева крацовка дисковая для ушм для болгарки витая латунированная проволока диаметром 125 мм с покрытием из латуни с латунью фит корщетка-насадка корщетка-колесо</div>
+<details class="src"><summary>исходник</summary><pre>щетка из стали стальная из проволоки для удаления ржавчины для удаления краски металлическая для дерева крацовка дисковая для ушм для болгарки витая латунированная проволока диаметром 125 мм с покрытием из латуни с латунью фит корщетка-насадка корщетка-колесо</pre></details>
+<div class="rich">маркер перманентный с краской синий для письма клиновидный стержень толщина 4,5 мм профессиональный для офиса для школы для разметочных работ светостойкий долговечный с жидкими чернилами чернильный с подачей чернил с кнопкой</div>
+<details class="src"><summary>исходник</summary><pre>маркер перманентный с краской синий для письма клиновидный стержень толщина 4,5 мм профессиональный для офиса для школы для разметочных работ светостойкий долговечный с жидкими чернилами чернильный с подачей чернил с кнопкой</pre></details>
+<div class="rich">для шлифовки токарь сверление защита механическая очки монтажника для монтажника защитные прозрачные открытые без вентиляции от уф излучения защита зрения из поликарбоната для монтажных работ для сверлильных работ для шлифовальных работ для слесарных работ с бесцветными линзами</div>
+<details class="src"><summary>исходник</summary><pre>для шлифовки токарь сверление защита механическая очки монтажника для монтажника защитные прозрачные открытые без вентиляции от уф излучения защита зрения из поликарбоната для монтажных работ для сверлильных работ для шлифовальных работ для слесарных работ с бесцветными линзами</pre></details>
+<div class="rich">термоусадка термоусадочный трубки термоусадочные термоусаживаемяе для проводов изолирующие для электротехники для защиты от коррозии термоусадка квт герметичные 6 к1 для изоляции для кабелей для электрики для монтажа термоусадочные муфты из полиолефина черная с клеем с клеевым слоем до 1000в</div>
+<details class="src"><summary>исходник</summary><pre>термоусадка термоусадочный трубки термоусадочные термоусаживаемяе для проводов изолирующие для электротехники для защиты от коррозии термоусадка квт герметичные 6 к1 для изоляции для кабелей для электрики для монтажа термоусадочные муфты из полиолефина черная с клеем с клеевым слоем до 1000в</pre></details>
+</article>
+<h3>Дополнительные поля (часто заполняются в этой категории)</h3>
+<article class="field extra">
+  <h3>Артикул</h3>
+  <p class="meta"><span class="badge">PROP[104]</span> <span class="badge">text</span> <span class="ratio">заполнено: 4/4</span></p>
+  <ul class="plain"><li>39052</li><li>NLF60-C</li><li>79689</li></ul>
+</article>
+<article class="field extra">
+  <h3>В наличии</h3>
+  <p class="meta"><span class="badge">PROP[802]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 2/4</span></p>
+  <ul class="plain"><li>Y</li></ul>
+</article>
+<article class="field extra">
+  <h3>Код товара для поиска</h3>
+  <p class="meta"><span class="badge">PROP[555]</span> <span class="badge">text</span> <span class="ratio">заполнено: 4/4</span></p>
+  <ul class="plain"><li>WN00297383</li><li>WN00305501</li><li>WN00297829</li></ul>
+</article>
+<article class="field extra">
+  <h3>Менеджер</h3>
+  <p class="meta"><span class="badge">PROP[340]</span> <span class="badge">text</span> <span class="ratio">заполнено: 2/4</span></p>
+  <ul class="plain"><li>0</li><li>Борис</li></ul>
+</article>
+<article class="field extra">
+  <h3>Отображение остатков</h3>
+  <p class="meta"><span class="badge">PROP[644]</span> <span class="badge">checkbox</span> <span class="ratio">заполнено: 4/4</span></p>
+  <ul class="plain"><li>1</li></ul>
+</article>
+<article class="field extra">
+  <h3>Штрих код</h3>
+  <p class="meta"><span class="badge">PROP[359]</span> <span class="badge">text</span> <span class="ratio">заполнено: 4/4</span></p>
+  <ul class="plain"><li>4660078006869</li><li>3474375060025</li><li>4680430023822</li></ul>
+</article>
+</section>
+<footer>Сгенерировано скриптом tools/render_profiles.py из
+knowledge/categories/*.json. Только локальные данные, внешних запросов нет.</footer>
+</body>
+</html>

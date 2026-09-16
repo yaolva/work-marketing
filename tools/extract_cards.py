@@ -76,7 +76,39 @@ OWNER_FIELDS = [
     {"name": "Ключевики для поиска", "kind": "prop", "label": "Ключевики для поиска"},
 ]
 
+# Dealer plate ("Официальный дилер ...") prepended to the Особенности
+# value on some cards (same banner fragment atop every affected card's
+# value). Owner decision: profiles must carry ONLY the body text under
+# the plate, so the plate is stripped at extraction time for all cards.
+DEALER_PLATE_OPEN = '<div style="margin-top:12px;border:1px solid #dcdcdc;'
+
 EX_TRIM = 400  # max chars per committed example
+
+
+def strip_dealer_plate(html_text):
+    """Remove the leading dealer-plate banner, keep the body text under it.
+
+    The plate is a <div> tree (brand line + warranty line + certificate
+    links) sitting before the real <ul> body. Inner <div>s nest, so the
+    plate end is found by depth-counting div tags from the plate opening
+    tag to its matching closer; one following <br> (plate/body separator)
+    is dropped too. Text without the plate marker returns unchanged; an
+    unbalanced fragment is left untouched rather than guessed at.
+    """
+    start = html_text.find(DEALER_PLATE_OPEN)
+    if start == -1:
+        return html_text
+    depth = 0
+    tag_re = re.compile(r"</?div\b[^>]*>", re.I)
+    for m in tag_re.finditer(html_text, start):
+        if m.group(0).startswith("</"):
+            depth -= 1
+        else:
+            depth += 1
+        if depth == 0:
+            tail = re.sub(r"^\s*(<br\s*/?>\s*)*", "", html_text[m.end():])
+            return (html_text[:start] + tail).strip()
+    return html_text
 
 
 def clean_label(raw):
@@ -196,6 +228,10 @@ def parse_card(path):
         m = re.search(r'<textarea[^>]*name="PROP_%s__[^"]*"[^>]*>(.*?)</textarea>' % re.escape(pid), chunk, re.S)
         if m:
             txt = H.unescape(m.group(1)).strip()
+            if label == "Особенности товара":
+                # root-cause fix: drop the dealer-plate banner, keep only
+                # the body text under it (owner decision, all cards)
+                txt = strip_dealer_plate(txt)
             if txt:
                 prop["control"] = "html_text"
                 prop["values"].append({"key": "text", "value": txt,
