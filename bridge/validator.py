@@ -8,7 +8,13 @@ Rules (MAP.md Stage 4):
      fallback), otherwise the item is forced into needs_manual_review=true.
   3. Locked fields (NAME, ARTICLE, BARCODE, CODE, STOCK) MUST never appear
      in a fill_plan: such items are stripped from the output entirely.
+     Lock matching is STRICT: fixed input names, locked PROP codes, or a
+     canonical article/barcode/stock label matched exactly-or-by-suffix
+     (case-insensitive, trailing units/parens dropped) — never free
+     substring, so legit fields like "Quantity of components" survive.
   4. Items with an empty value carry no proposal and are dropped.
+  5. Items whose field_id exists nowhere in the snapshot (hallucinated
+     field) are forced into needs_manual_review=true.
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -25,15 +31,45 @@ LOCKED_FIELD_IDS = frozenset({
     "CAT_BASE_QUANTITY",
 })
 
-# Locked by Russian label fragment (ARTICLE and BARCODE have no fixed input
-# names on this site; STOCK matches quantity/remnant labels).
-LOCKED_LABEL_SUBSTRINGS = (
+# Locked category-property codes (article / barcode / stock-display props;
+# cf. LOCKED_CODES in tools/render_admin_view.py). Exact match on the
+# normalized PROP key (PROP[104][n0] -> PROP[104]), so a relabeled snapshot
+# field is still stripped. Only the codes that were already stripped via
+# labels (plus the stock-display prop, an exact-code match with zero
+# over-match risk) — other presentation-locked codes (PROP[802] "In stock",
+# PROP[344], PROP[555], PROP[340]) were never stripped here and stay
+# fillable until the owner decides otherwise.
+LOCKED_PROP_CODES = frozenset({
+    "PROP[104]",  # Article
+    "PROP[359]",  # Barcode
+    "PROP[644]",  # Stock-display leftovers
+})
+
+# Canonical locked labels for the ARTICLE / BARCODE / STOCK logical fields.
+# Compared STRICTLY (see _label_is_locked): normalized label must equal a
+# canonical label or end with one after a separator — never free substring.
+# A free-substring check on e.g. "количеств" strips legit fillable fields
+# like "Quantity of components" (PROP[516], chemistry).
+LOCKED_LABELS = frozenset({
     "артикул",
-    "штрих",
+    "штрихкод",  # after normalization also covers "штрих код"/"штрих-код"
     "barcode",
     "остаток",
-    "количеств",
-)
+    "остатки",
+    "остатков",
+    "отображение остатков",
+    "количество",
+    "количества",
+})
+
+# Separators allowed before a suffix match ("товар: артикул" still locked).
+_SUFFIX_SEPARATORS = (" ", ":", "-", "/", "(", ".", ",")
+
+_WS_RE = re.compile(r"\s+")
+_PAREN_SUFFIX_RE = re.compile(r"\s*\([^()]*\)\s*$")
+_UNIT_SUFFIX_RE = re.compile(
+    r"[\s,;:\-–—]+(шт\.?|уп\.?|упак\.?|мм|см|м|кг|г|л|мл)\s*\.?$")
+_SHTRIKH_RE = re.compile(r"штрих[\s\-–—]*код")
 
 _PROP_KEY_RE = re.compile(r"^PROP\[(\d+)\]")
 
@@ -52,14 +88,51 @@ def _norm(text):
     return str(text).strip().casefold()
 
 
+def _normalize_label(label):
+    """Lowercase a label and drop trailing noise for lock comparison.
+
+    Strips trailing punctuation (":", "*"), parenthetical units
+    ("Quantity (pcs)"), and trailing unit words ("Leftover, pcs"), then
+    unifies barcode spellings ("штрих код", "штрих-код" -> "штрихкод").
+    """
+    text = _WS_RE.sub(" ", str(label or "").casefold()).strip()
+    text = text.rstrip(":*").strip()
+    while True:
+        pared = _PAREN_SUFFIX_RE.sub("", text).strip()
+        if pared == text:
+            break
+        text = pared
+    while True:
+        deunit = _UNIT_SUFFIX_RE.sub("", text).strip().rstrip(":*").strip()
+        if deunit == text:
+            break
+        text = deunit
+    text = _SHTRIKH_RE.sub("штрихкод", text)
+    return _WS_RE.sub(" ", text).strip()
+
+
+def _label_is_locked(label):
+    """Strict label lock: exact-or-suffix match on canonical labels only."""
+    norm = _normalize_label(label)
+    if not norm:
+        return False
+    if norm in LOCKED_LABELS:
+        return True
+    return any(norm.endswith(sep + locked)
+               for locked in LOCKED_LABELS
+               for sep in _SUFFIX_SEPARATORS)
+
+
 def is_locked(field_id, label="", snapshot_locked=False):
     """True when the field is a locked field (Decision #2)."""
     if snapshot_locked:
         return True
-    if isinstance(field_id, str) and field_id in LOCKED_FIELD_IDS:
-        return True
-    low_label = _norm(label or "")
-    return any(fragment in low_label for fragment in LOCKED_LABEL_SUBSTRINGS)
+    if isinstance(field_id, str):
+        if field_id in LOCKED_FIELD_IDS:
+            return True
+        if normalize_prop_key(field_id) in LOCKED_PROP_CODES:
+            return True
+    return _label_is_locked(label)
 
 
 def _as_list(value):
@@ -166,6 +239,27 @@ def _is_empty_value(value):
     return False
 
 
+def _snapshot_id_sets(snapshot):
+    """Snapshot field identity: exact ids + normalized PROP keys.
+
+    The PROP-key set tolerates agents that drop the per-element suffix
+    (proposing "PROP[31]" for snapshot field "PROP[31][n0]") while still
+    catching invented PROP numbers. Non-PROP ids compare exactly.
+    """
+    ids, keys = set(), set()
+    if isinstance(snapshot, dict):
+        raw_fields = snapshot.get("fields", [])
+        if isinstance(raw_fields, list):
+            for field in raw_fields:
+                if not isinstance(field, dict):
+                    continue
+                field_id = field.get("field_id")
+                if isinstance(field_id, str) and field_id.strip():
+                    ids.add(field_id)
+                    keys.add(normalize_prop_key(field_id))
+    return ids, keys
+
+
 def validate_fill_plan(fill_plan, snapshot=None, profile=None):
     """Validate a fill_plan dict (or bare item list).
 
@@ -183,6 +277,11 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
         raw_items = []
 
     index = build_field_index(snapshot, profile)
+    # Hallucination basis: exact snapshot field ids (+PROP keys). Skipped
+    # only when no snapshot was given at all (nothing to compare against);
+    # an empty-but-present snapshot flags every proposal, safely, as review.
+    check_hallucinated = isinstance(snapshot, dict)
+    snapshot_ids, snapshot_keys = _snapshot_id_sets(snapshot)
     valid_items = []
     stripped_locked = []
     dropped = []
@@ -221,6 +320,11 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
         reasons = []
         if bool(item.get("needs_manual_review")):
             reasons.append("agent_flagged")
+
+        if (check_hallucinated
+                and field_id not in snapshot_ids
+                and normalize_prop_key(field_id) not in snapshot_keys):
+            reasons.append("unknown_field_id")
 
         sources = _as_list(item.get("source_url"))
         sources = [str(url).strip() for url in sources

@@ -187,3 +187,39 @@ def test_batch_temp_file_is_writable(tmp_path, monkeypatch):
             os.unlink(path)
         except OSError:
             pass
+
+
+def test_summary_counts_actual_process_calls_per_batch(monkeypatch, tmp_path):
+    """Reviewer item 1: one `opencode run` call serving 3 requests counts
+    as 1 invocation in the summary, not 3."""
+    use_dirs(monkeypatch, tmp_path)
+    monkeypatch.setattr(hx, "BATCH_SIZE", 10)
+    drop_request("900001-a")
+    drop_request("900001-b")
+    drop_request("900001-c")
+    seen = []
+    items = {"900001-a": [], "900001-b": [], "900001-c": []}
+    summary = hx.run_once(runner=stub_ok(items, seen))
+    assert summary["pending"] == 3
+    assert summary["done"] == 3 and summary["errors"] == 0
+    assert len(seen) == 1  # a single batch = a single process call
+    assert summary["invocations"] == 1
+    for rid in items:
+        assert hx.read_status(rid)["invocations"] == 1
+
+
+def test_pending_requests_sorted_by_received_at(monkeypatch, tmp_path):
+    """Reviewer item 4: processing order is chronological by received_at,
+    not filename order."""
+    use_dirs(monkeypatch, tmp_path)
+    hx.ensure_dirs()
+    for rid, stamp in [("900001-late", "2026-03-03T00:00:00+00:00"),
+                       ("900001-early", "2026-01-01T00:00:00+00:00"),
+                       ("900001-mid", "2026-02-02T00:00:00+00:00")]:
+        envelope = {"request_id": rid, "received_at": stamp,
+                    "payload": dict(SNAPSHOT)}
+        with open(os.path.join(hx.REQUEST_DIR, rid + ".json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(envelope, f)
+    order = [item["request_id"] for item in hx.pending_requests()]
+    assert order == ["900001-early", "900001-mid", "900001-late"]

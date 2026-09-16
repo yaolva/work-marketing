@@ -159,3 +159,63 @@ def test_profile_examples_backfill_select_options():
            "needs_manual_review": False}
     result = validate_fill_plan({"items": [bad]}, snapshot, profile)
     assert result["items"][0]["needs_manual_review"] is True
+
+
+def test_legit_quantity_components_label_survives():
+    """Reviewer item 2: free-substring lock must not strip fillable fields.
+
+    "Quantity of components" (chemistry PROP[516]) starts with the same
+    word as the locked STOCK label but is a real fillable select.
+    """
+    snapshot = {"card_id": "1", "fields": [
+        {"label": "Количество компонентов", "field_id": "PROP[516][n0]",
+         "type": "select", "options": ["1", "2"], "value": "",
+         "locked": False}]}
+    item = {"field_id": "PROP[516][n0]",
+            "label": "Количество компонентов",
+            "value": "2", "source_url": ["https://maker.example/x"],
+            "confidence": 0.9, "needs_manual_review": False}
+    result = validate_fill_plan({"items": [item]}, snapshot, None)
+    assert len(result["items"]) == 1
+    assert result["items"][0]["needs_manual_review"] is False
+    assert result["stripped_locked"] == []
+    assert result["forced_review"] == []
+
+
+def test_strict_lock_matching():
+    """Reviewer item 2: exact-or-suffix lock, trailing units dropped."""
+    # Still stripped: fixed ids, locked PROP codes, canonical labels.
+    assert is_locked("NAME", "whatever") is True
+    assert is_locked("PROP[104][n0]", "Артикул") is True
+    assert is_locked("PROP[359][n0]", "Штрих код") is True
+    assert is_locked("PROP[359][n0]", "Штрих-код") is True
+    assert is_locked("PROP[900][n0]", "Остаток (шт)") is True
+    assert is_locked("PROP[900][n0]", "Количество, шт") is True
+    assert is_locked("PROP[900][n0]", "товар: артикул") is True
+    # Survivors: legit fields sharing a word stem with a locked label.
+    assert is_locked("PROP[516][n0]", "Количество компонентов") is False
+    assert is_locked("PROP[516][n0]", "Количество компонентов",
+                     snapshot_locked=False) is False
+    assert is_locked("PROP[31][n0]", "Диаметр (мм)") is False
+
+
+def test_seeded_negative_hallucinated_field_id_forced_to_review():
+    """Seeded negative #3: field_id absent from snapshot -> review."""
+    item = good_diameter_item()
+    item["field_id"] = "PROP[999][n0]"
+    result = validate_fill_plan({"items": [item]}, SNAPSHOT, PROFILE)
+    assert len(result["items"]) == 1
+    assert result["items"][0]["needs_manual_review"] is True
+    forced = result["forced_review"]
+    assert len(forced) == 1
+    assert forced[0]["field_id"] == "PROP[999][n0]"
+    assert "unknown_field_id" in forced[0]["reasons"]
+
+
+def test_prop_key_without_suffix_is_not_hallucinated():
+    """Agents may drop the [n0] suffix: PROP[31] for PROP[31][n0] is fine."""
+    item = good_diameter_item()
+    item["field_id"] = "PROP[31]"
+    result = validate_fill_plan({"items": [item]}, SNAPSHOT, PROFILE)
+    assert len(result["items"]) == 1
+    assert result["items"][0]["needs_manual_review"] is False

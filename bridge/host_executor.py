@@ -137,12 +137,18 @@ def write_status(request_id, state, attempts, error=None, result=None,
 
 
 def pending_requests():
-    """Envelopes in REQUEST_DIR not yet done, oldest first."""
+    """Envelopes in REQUEST_DIR not yet done, oldest-received first.
+
+    Processing order is chronological by envelope received_at (ISO-8601;
+    lexicographic order matches chronological order for the UTC stamps the
+    bridge writes). Envelopes without a timestamp sort last; the file name
+    breaks ties deterministically.
+    """
     try:
         names = sorted(os.listdir(REQUEST_DIR))
     except FileNotFoundError:
         return []
-    pending = []
+    staged = []
     for name in names:
         if not name.endswith(".json") or name.startswith(".tmp-"):
             continue
@@ -161,11 +167,15 @@ def pending_requests():
             continue
         if not isinstance(envelope, dict) or "payload" not in envelope:
             continue
-        pending.append({
+        received_at = envelope.get("received_at")
+        if not isinstance(received_at, str):
+            received_at = ""
+        staged.append((received_at, name, {
             "request_id": envelope.get("request_id", request_id),
             "payload": envelope.get("payload", {}),
-        })
-    return pending
+        }))
+    staged.sort(key=lambda entry: (entry[0] == "", entry[0], entry[1]))
+    return [item for _, _, item in staged]
 
 
 def identity_of(snapshot):
@@ -319,6 +329,9 @@ def process_batch(batch, profile, runner=default_runner):
 
     outcomes: {request_id: {"ok": bool, "result_file": str|None,
                             "error": str|None, "invocations": int}}.
+    "invocations" is the ACTUAL number of `opencode run` process calls
+    made for the batch (first try + at most one retry, shared by the whole
+    batch) — every request in the batch reports that same count.
     """
     outcomes = {item["request_id"]: {"ok": False, "result_file": None,
                                      "error": None, "invocations": 0}
@@ -388,7 +401,12 @@ def process_batch(batch, profile, runner=default_runner):
 
 
 def run_once(runner=default_runner):
-    """One pass over all pending requests. Returns a summary dict."""
+    """One pass over all pending requests. Returns a summary dict.
+
+    summary["invocations"] is the actual number of `opencode run`
+    process calls made on this pass (one per batch attempt, not
+    per request).
+    """
     ensure_dirs()
     try:
         with open(PROFILE_PATH, "r", encoding="utf-8") as f:
@@ -408,8 +426,13 @@ def run_once(runner=default_runner):
                for i in range(0, len(pending), BATCH_SIZE)]
     for batch in batches:
         outcomes = process_batch(batch, profile, runner)
+        # Actual `opencode run` calls: counted ONCE per batch (every
+        # request in a batch shares the same invocations count, so summing
+        # per-request would multiply one call by the batch size).
+        if outcomes:
+            summary["invocations"] += max(
+                outcome["invocations"] for outcome in outcomes.values())
         for rid, outcome in outcomes.items():
-            summary["invocations"] += outcome["invocations"]
             prior = read_status(rid)
             attempts = int(prior.get("attempts", 0)) + outcome["invocations"]
             if outcome["ok"]:
