@@ -1,19 +1,28 @@
 """Stage 2 echo bridge: receive a card snapshot, echo it back tagged as echo.
 
-SAFE BY DESIGN: this server is read-only. It never writes to Bitrix, never
-stores snapshots, never shells out anywhere. A dead bridge or a timeout
+SAFE BY DESIGN: this server is read-only towards Bitrix. It never writes
+to Bitrix, never shells out anywhere. A dead bridge or a timeout
 cannot corrupt a card: all field writes (later stages) happen client-side
 in the userscript and are confirm-gated there. The echo test only proves
-the WSL<->browser socket path works.
+the WSL<->browser socket path works. Accepted snapshots ARE dropped as
+JSON envelopes into the pipeline relay dir (Stage 4 file-drop relay);
+that relay write is best-effort and never breaks the echo.
 
 Protocol (first message on every connection must be JSON):
     {"type": "snapshot", "token": "<shared secret>", "payload": {...}}
 
 Replies:
     valid snapshot -> {"type": "echo", "received_at": "<ISO-8601 UTC>",
+                       "request_id": "<card_id>-<sha1[:12]>",
                        "payload": <same object>}
     any violation  -> {"type": "error", "code": "<bad_token|bad_origin|"
                        "bad_message>", "message": "..."} then close(1008).
+
+Stage 4 relay: every accepted snapshot is ALSO dropped as a JSON envelope
+into the pipeline relay dir (PIPELINE_REQUEST_DIR, default
+/app/knowledge/pipeline/requests) for the host-side executor. The relay
+write is best-effort and never breaks the echo. request_id is stable per
+snapshot content, so re-sends are idempotent downstream.
 
 Gates: Origin header must be in the allowlist (or absent when
 allow_missing_origin is true); token must match BRIDGE_TOKEN exactly
@@ -30,9 +39,11 @@ local.config.json shape: {"allowed_origins": ["https://..."],
 """
 
 import asyncio
+import hashlib
 import hmac
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -42,6 +53,9 @@ DEFAULT_PORT = 8765
 DEFAULT_SEND_TIMEOUT = 10.0
 DEFAULT_MAX_MESSAGE_BYTES = 2000000
 DEFAULT_CONFIG_PATH = "/app/local.config.json"
+# Stage 4 pipeline relay: snapshots accepted over WS are also dropped here
+# as JSON envelopes for the host-side executor (bind-mounted knowledge/).
+DEFAULT_RELAY_DIR = "/app/knowledge/pipeline/requests"
 
 # Explicit protocol error messages (clients key off "code").
 ERR_BAD_TOKEN = ("bad_token", "unknown or missing token")
@@ -58,6 +72,7 @@ class BridgeConfig:
     max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES
     allowed_origins: list = field(default_factory=list)
     allow_missing_origin: bool = True
+    relay_dir: str = DEFAULT_RELAY_DIR
 
 
 def load_allowed_origins(config_path):
@@ -96,6 +111,7 @@ def load_config_from_env():
                                              str(DEFAULT_MAX_MESSAGE_BYTES))),
         allowed_origins=origins,
         allow_missing_origin=allow_missing,
+        relay_dir=os.environ.get("PIPELINE_REQUEST_DIR", DEFAULT_RELAY_DIR),
     )
 
 
@@ -115,6 +131,48 @@ def check_token(token, config):
 
 def utcnow_iso():
     return datetime.now(timezone.utc).isoformat()
+
+
+def compute_request_id(payload):
+    """Stable request id: <card_id>-<sha1(canon payload)[:12]>.
+
+    Idempotency key for the pipeline relay: re-sending the same snapshot
+    yields the same file name, so the host executor never double-processes
+    it (it skips request ids already marked done).
+    """
+    card_id = None
+    if isinstance(payload, dict):
+        card_id = payload.get("card_id")
+    try:
+        canon = json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                           default=str)
+    except Exception:
+        canon = str(payload)
+    digest = hashlib.sha1(canon.encode("utf-8")).hexdigest()[:12]
+    safe_card = re.sub(r"[^A-Za-z0-9_-]+", "_", str(card_id)) if card_id else "nocard"
+    return "%s-%s" % (safe_card, digest)
+
+
+def write_relay_file(relay_dir, request_id, payload, received_at):
+    """Drop the snapshot envelope into the relay dir (best-effort).
+
+    Returns the file path on success, None on any OSError: a failed relay
+    write must never break the echo roundtrip (Stage-2 compat).
+    """
+    envelope = {"request_id": request_id, "received_at": received_at,
+                "payload": payload}
+    try:
+        os.makedirs(relay_dir, exist_ok=True)
+        path = os.path.join(relay_dir, request_id + ".json")
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(envelope, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, path)
+        return path
+    except OSError as exc:
+        print("relay write failed request_id=%s dir=%r %r"
+              % (request_id, relay_dir, exc), flush=True)
+        return None
 
 
 def peer_label(websocket):
@@ -186,7 +244,15 @@ async def handle_connection(websocket, config):
         await reject(websocket, *ERR_BAD_TOKEN, config)
         return
     payload = msg["payload"]
-    reply = {"type": "echo", "received_at": utcnow_iso(), "payload": payload}
+    # Stage 4: relay a copy for the host-side pipeline executor, then echo
+    # exactly as before (plus an additive request_id; Stage-2 clients that
+    # only read type/payload keep working).
+    received_at = utcnow_iso()
+    request_id = compute_request_id(payload)
+    relay_path = write_relay_file(config.relay_dir, request_id, payload,
+                                  received_at)
+    reply = {"type": "echo", "received_at": received_at,
+             "request_id": request_id, "payload": payload}
     try:
         await send_json(websocket, reply, config)
     except Exception as exc:
@@ -196,8 +262,10 @@ async def handle_connection(websocket, config):
         payload_size = len(json.dumps(payload))
     except Exception:
         payload_size = -1
-    print("echo peer=%s origin=%r in_bytes=%d payload_bytes=%d"
-          % (peer, origin, len(raw), payload_size), flush=True)
+    print("echo peer=%s origin=%r in_bytes=%d payload_bytes=%d "
+          "request_id=%s relay=%s"
+          % (peer, origin, len(raw), payload_size, request_id, relay_path),
+          flush=True)
 
 
 async def run_server(config, stop_event=None):

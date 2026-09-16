@@ -11,3 +11,14 @@ local.config.json
 # owner materials / knowledge base (personal, may contain admin-page HTML)
 # raw owner materials contain admin-page tokens (sessid) — keep local, never commit
 knowledge/bootstrap/
+
+# Stage 4 pipeline runtime state: per-run relay envelopes, results, statuses.
+# Synthetic e2e evidence is pasted into the session report, not committed
+# (result files carry live public source URLs and per-run timestamps).
+knowledge/pipeline/requests/*.json
+knowledge/pipeline/results/
+knowledge/pipeline/status/
+
+# regenerable bytecode
+__pycache__/
+*.pyc
