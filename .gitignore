@@ -7,3 +7,7 @@ local.config.json
 *.local.json
 .env
 .env.*
+
+# owner materials / knowledge base (personal, may contain admin-page HTML)
+# raw owner materials contain admin-page tokens (sessid) — keep local, never commit
+knowledge/bootstrap/

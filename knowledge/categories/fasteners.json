@@ -1,0 +1,248 @@
+{
+  "slug": "fasteners",
+  "category": "Крепёж (болты)",
+  "card_count": 2,
+  "cards": [
+    "Болт 20х155 с Т-образной головкой DIN 186 к станочным пазам, класс прочности 10.9, сталь без покрытия",
+    "Болт ш/гр UNC 1 1/2\" - 6 х 4 1/2 DIN 933 Gr8"
+  ],
+  "iblock": {
+    "id": "3",
+    "type": "catalog"
+  },
+  "fields": [
+    {
+      "name": "Бренд",
+      "code": "PROP[32]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Длина (мм)",
+      "code": "PROP[30]",
+      "value_type": "number",
+      "filled_in": "1/2",
+      "examples": [
+        "155"
+      ]
+    },
+    {
+      "name": "Рабочая длина (мм)",
+      "code": "PROP[311]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Диаметр (мм)",
+      "code": "PROP[31]",
+      "value_type": "number",
+      "filled_in": "1/2",
+      "examples": [
+        "20"
+      ]
+    },
+    {
+      "name": "DIN",
+      "code": "PROP[28]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "186"
+      ]
+    },
+    {
+      "name": "ГОСТ",
+      "code": "PROP[29]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "13152-67"
+      ]
+    },
+    {
+      "name": "ISO",
+      "code": "PROP[332]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Шаг резьбы (мм)",
+      "code": "PROP[80]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "2,5"
+      ]
+    },
+    {
+      "name": "Форма головки",
+      "code": "PROP[512]",
+      "value_type": "select",
+      "filled_in": "1/2",
+      "examples": [
+        "Т-образная"
+      ]
+    },
+    {
+      "name": "Единицы измерения",
+      "code": "PROP[33]",
+      "value_type": "select",
+      "filled_in": "1/2",
+      "examples": [
+        "шт"
+      ]
+    },
+    {
+      "name": "Вес (г)",
+      "code": "PROP[49]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Материал",
+      "code": "PROP[47]",
+      "value_type": "element_link",
+      "filled_in": "1/2",
+      "examples": [
+        "Сталь"
+      ]
+    },
+    {
+      "name": "Полное описание",
+      "code": "DETAIL_TEXT",
+      "value_type": "html_text",
+      "filled_in": "1/2",
+      "examples": [
+        "<p style=\"text-align: justify;\"> Болт станочный с Т-образной головкой DIN 186 с классом прочности 10.9 – надежное решение для пазового крепления. Это специализированный крепеж, предназначенный для фиксации заготовок, оснастки и компонентов оборудования на столах, плитах и в станинах промышленного оборудования, оснащенных Т-образными пазами. Он широко используется в: </p> <ul style=\"text-align: jus …"
+      ]
+    },
+    {
+      "name": "Особенности товара",
+      "code": "PROP[468]",
+      "value_type": "html_text",
+      "filled_in": "1/2",
+      "examples": [
+        "<ul style=\"text-align: justify;\"> <li>Применяется для фиксации деталей на столах обрабатывающих станков. </li> <li> Стандарт: DIN 186 (с прямоугольной Т-образной головкой и квадратным подголовником).</li> <li>Для станочных пазов в соответствии с DIN 649.</li> <li> Стандартная метрическая резьба, допуск 8g.</li> <li>класс прочности 10.9 позволяет выдерживать значительные силы резания и вибрационные …"
+      ]
+    },
+    {
+      "name": "Шаблон META KEYWORDS",
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]",
+      "value_type": "template_text",
+      "filled_in": "2/2",
+      "note": "One or more cards still carry the unedited default template placeholder ({=...}); not real keywords.",
+      "examples": [
+        "Болт с Т-образной головкой, болт к станочным пазам, болт DIN 186",
+        "{=lower this.Name}"
+      ]
+    },
+    {
+      "name": "Ключевики для поиска",
+      "code": "PROP[506]",
+      "value_type": "html_text",
+      "filled_in": "1/2",
+      "examples": [
+        "ГОСТ 13152-67 din 188 din 261 din 787 Т-болт винт пазовый с прямоугольной головкой с квадратным подголовником неполная резьба черный черненый оксидированный для станка фиксации заготовок без покрытия квадратный для станков для прихватов черный 10.9 высокопрочный станочный для металлообработки"
+      ]
+    }
+  ],
+  "extra_fields": [
+    {
+      "label": "Артикул",
+      "code": "PROP[104]",
+      "value_type": "text",
+      "filled_in": "2/2",
+      "examples": [
+        "186 20 155 109 бп",
+        "451060"
+      ]
+    },
+    {
+      "label": "В наличии",
+      "code": "PROP[802]",
+      "value_type": "checkbox",
+      "filled_in": "1/2",
+      "examples": [
+        "Y"
+      ]
+    },
+    {
+      "label": "Класс прочности",
+      "code": "PROP[81]",
+      "value_type": "select",
+      "filled_in": "1/2",
+      "examples": [
+        "10.9"
+      ]
+    },
+    {
+      "label": "Код товара для поиска",
+      "code": "PROP[555]",
+      "value_type": "text",
+      "filled_in": "2/2",
+      "examples": [
+        "WN00310975",
+        "WN00258668"
+      ]
+    },
+    {
+      "label": "Отображение остатков",
+      "code": "PROP[644]",
+      "value_type": "checkbox",
+      "filled_in": "2/2",
+      "examples": [
+        "1"
+      ]
+    },
+    {
+      "label": "Размер шага резьбы",
+      "code": "PROP[601]",
+      "value_type": "select",
+      "filled_in": "1/2",
+      "examples": [
+        "Крупный (обычный)"
+      ]
+    },
+    {
+      "label": "Старая цена",
+      "code": "PROP[344]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "11682"
+      ]
+    },
+    {
+      "label": "Тип",
+      "code": "PROP[125]",
+      "value_type": "select",
+      "filled_in": "1/2",
+      "examples": [
+        "Болт"
+      ]
+    },
+    {
+      "label": "Штрих код",
+      "code": "PROP[359]",
+      "value_type": "text",
+      "filled_in": "2/2",
+      "examples": [
+        "2200876633625",
+        "2200876886991"
+      ]
+    }
+  ],
+  "source_hints": {
+    "discovery": "Search engines (mostly Google) — per owner note; she finds her sources via web search.",
+    "domains_in_pages": [],
+    "note": "No supplier/manufacturer/source URLs appear in the saved admin pages (checked DETAIL_TEXT, features and search-keyword fields of all cards); the only URL found is a CDN image host, not a data source, and is deliberately not recorded here."
+  }
+}
