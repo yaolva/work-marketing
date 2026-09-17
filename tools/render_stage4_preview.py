@@ -435,8 +435,11 @@ def build_card(card_id, name, fields, items):
         pages.append('<div class="bx-page" data-tab="%s"%s>%s</div>'
                      % (H.escape(tab, quote=True),
                         "" if i == 0 else ' style="display:none"', body))
+    # Section id MUST be "av-<card_id>": the reused Stage-3 ADMIN_JS avTab()
+    # resolves the card root via document.getElementById('av-' + cat) where
+    # cat comes from the tab button's data-cat. ("card-<id>" broke all tabs.)
     section = (
-        '<section id="card-%s" data-proposals="%d" data-review="%d">\n'
+        '<section id="av-%s" data-proposals="%d" data-review="%d">\n'
         '<h2 class="cat">Карточка %s — %s '
         '<small>(предложений: %d, на проверку: %d)</small></h2>\n'
         '<div class="bx-admin">\n'
@@ -493,7 +496,7 @@ def main():
         section, n_items, n_review = build_card(card_id, name, fields, items)
         sections.append(section)
         rows.append(
-            '<tr><td><a href="#card-%s">%s</a></td><td>%s</td><td>%d</td>'
+            '<tr><td><a href="#av-%s">%s</a></td><td>%s</td><td>%d</td>'
             '<td>%d</td></tr>'
             % (H.escape(card_id), H.escape(card_id), H.escape(name),
                n_items, n_review))
