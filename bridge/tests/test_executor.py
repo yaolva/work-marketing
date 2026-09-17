@@ -223,3 +223,154 @@ def test_pending_requests_sorted_by_received_at(monkeypatch, tmp_path):
             json.dump(envelope, f)
     order = [item["request_id"] for item in hx.pending_requests()]
     assert order == ["900001-early", "900001-mid", "900001-late"]
+
+
+CONTRACT_PROFILE = {
+    "fields": [
+        {"name": "Диаметр (мм)", "code": "PROP[31]",
+         "value_type": "number", "examples": ["13,8"]},
+        {"name": "Единицы измерения", "code": "PROP[33]",
+         "value_type": "select", "examples": ["уп", "шт"]},
+        {"name": "Полное описание", "code": "DETAIL_TEXT",
+         "value_type": "html_text", "examples": []},
+        {"name": "Особенности товара", "code": "PROP[468]",
+         "value_type": "html_text", "examples": []},
+        {"name": "ГОСТ", "code": "PROP[29]",
+         "value_type": "text", "examples": ["10903-77"]},
+    ],
+    "extra_fields": [
+        {"label": "Материал сверла", "code": "PROP[316]",
+         "value_type": "select", "examples": ["Р6М5"]},
+    ],
+}
+
+
+def make_big_snapshot(n_filler=420):
+    """Snapshot shaped like a REAL card: contract fields (in real-card
+    id forms) buried in hundreds of unlocked filler fields carrying
+    heavy option lists, plus locked fields."""
+    fields = [
+        {"label": "Drill", "field_id": "NAME", "type": "text",
+         "options": None, "value": "Drill 13.8mm", "locked": True},
+        {"label": "Артикул:", "field_id": "PROP[104][n0]", "type": "text",
+         "options": None, "value": "202367", "locked": True},
+        # contract fields in real-card id/label forms
+        {"label": ("BX.hint_replace(BX('hint_31'), 'Только числовые "
+                   "значения'); Диаметр (мм):"),
+         "field_id": "PROP[31][n0]", "type": "text",
+         "options": None, "value": "", "locked": False},
+        {"label": "Единицы измерения:", "field_id": "PROP[33][]",
+         "type": "select",
+         "options": [{"value": str(i), "text": "opt%d" % i}
+                     for i in range(9)],
+         "value": "", "locked": False},
+        {"label": "whatever admin chrome", "field_id": "DETAIL_TEXT",
+         "type": "textarea", "options": None, "value": "<p>x</p>",
+         "locked": False},
+        {"label": "Особенности товара:",
+         "field_id": "PROP_468__304065_468__VALUE__TEXT_",
+         "type": "textarea", "options": None, "value": "<ul><li>y</li></ul>",
+         "locked": False},
+        # code unknown, label matches contract ("ГОСТ")
+        {"label": "ГОСТ:", "field_id": "WEIRD_ID_1", "type": "text",
+         "options": None, "value": "", "locked": False},
+        {"label": "Материал сверла:", "field_id": "PROP[316][]",
+         "type": "select-multiple",
+         "options": [{"value": str(i), "text": "alloy%d" % i}
+                     for i in range(35)],
+         "value": "", "locked": False},
+    ]
+    for i in range(n_filler):
+        fields.append({
+            "label": "Filler field %d:" % i,
+            "field_id": "PROP[%d][n0]" % (900 + i), "type": "select",
+            "options": [{"value": str(j), "text": "f%d-o%d" % (i, j)}
+                        for j in range(10)],
+            "value": "", "locked": False})
+    # heavy-option red herrings that must NOT travel
+    fields.append({"label": "Разделы:", "field_id": "IBLOCK_SECTION[]",
+                   "type": "select-multiple",
+                   "options": [{"value": str(i), "text": "sec%d" % i}
+                               for i in range(100)],
+                   "value": "", "locked": False})
+    return {"card_id": "900009", "fields": fields}
+
+
+def test_norm_label_strips_hints_units_case():
+    assert hx.norm_label("Диаметр (мм):") == "диаметр"
+    assert hx.norm_label(
+        "BX.hint_replace(BX('hint_31'), 'Только числовые'); Диаметр (мм):"
+    ) == "диаметр"
+    assert hx.norm_label("ГОСТ:") == "гост"
+    assert hx.snapshot_code("PROP[32][304065:32]") == "PROP[32]"
+    assert hx.snapshot_code("PROP[33][]") == "PROP[33]"
+    assert hx.snapshot_code(
+        "PROP_468__304065_468__VALUE__TEXT_") == "PROP[468]"
+    assert hx.snapshot_code("DETAIL_TEXT") == "DETAIL_TEXT"
+
+
+def test_batch_fields_filters_to_contract():
+    snapshot = make_big_snapshot()
+    assert len(snapshot["fields"]) > 400
+    kept = hx.batch_fields(snapshot, CONTRACT_PROFILE)
+    ids = [f["field_id"] for f in kept]
+    # 6 contract entries survive: 5 code matches + 1 label-only match
+    assert len(kept) == 6
+    assert "PROP[31][n0]" in ids
+    assert "PROP[33][]" in ids
+    assert "DETAIL_TEXT" in ids
+    assert "PROP_468__304065_468__VALUE__TEXT_" in ids
+    assert "WEIRD_ID_1" in ids  # label-matched despite unknown code
+    assert "PROP[316][]" in ids
+    # no filler / red-herring field travels, so no filler options either
+    assert not any("Filler field" in f["label"] for f in kept)
+    assert "IBLOCK_SECTION[]" not in ids
+    assert "NAME" not in ids  # locked stays omitted
+    # options travel ONLY on matched selects
+    by_id = {f["field_id"]: f for f in kept}
+    assert len(by_id["PROP[33][]"]["options"]) == 9
+    assert len(by_id["PROP[316][]"]["options"]) == 35
+    assert by_id["PROP[31][n0]"]["options"] is None
+
+
+def test_batch_field_entry_truncates_giant_labels():
+    field = {"field_id": "DETAIL_TEXT", "label": "x" * 5000,
+             "type": "textarea", "options": None, "value": "<p>x</p>"}
+    entry = hx._batch_field_entry(field)
+    assert len(entry["label"]) <= hx.MAX_BATCH_LABEL_CHARS + 1
+    assert entry["value"] == "<p>x</p>"  # values never truncated
+
+
+def test_batch_fields_fallback_on_zero_matches(capsys):
+    snapshot = {"card_id": "900008", "fields": [
+        {"label": "Drill", "field_id": "NAME", "type": "text",
+         "options": None, "value": "x", "locked": True},
+        {"label": "Unrelated A:", "field_id": "PROP[901][n0]",
+         "type": "text", "options": None, "value": "", "locked": False},
+        {"label": "Unrelated B:", "field_id": "PROP[902][n0]",
+         "type": "text", "options": None, "value": "", "locked": False},
+    ]}
+    kept = hx.batch_fields(snapshot, CONTRACT_PROFILE)
+    # fallback: every unlocked field kept, locked still omitted
+    assert [f["field_id"] for f in kept] == ["PROP[901][n0]",
+                                            "PROP[902][n0]"]
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "unfiltered fallback" in out
+
+
+def test_build_batch_file_logs_counts_and_size(monkeypatch, tmp_path,
+                                               capsys):
+    snapshot = make_big_snapshot(n_filler=10)
+    dest = str(tmp_path / "batch.json")
+    hx.build_batch_file(
+        [{"request_id": "rid-1", "payload": snapshot}],
+        CONTRACT_PROFILE, dest)
+    out = capsys.readouterr().out
+    assert "kept fields per card [6]" in out
+    assert "bytes" in out
+    with open(dest, encoding="utf-8") as f:
+        doc = json.load(f)
+    assert len(doc["batch"][0]["fields"]) == 6
+    # identity block and locked_note untouched
+    assert doc["batch"][0]["identity"]["article"] == "202367"
+    assert "DO-NOT-PROPOSE" in doc["locked_note"]

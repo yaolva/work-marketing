@@ -31,6 +31,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,11 @@ FILLDRAFT_AGENT = os.environ.get("PIPELINE_AGENT", "filldraft")
 MODEL = os.environ.get("PIPELINE_MODEL", "")
 MAX_ATTEMPTS = 2  # first try + exactly one retry
 WATCH_INTERVAL_S = float(os.environ.get("PIPELINE_WATCH_INTERVAL", "15"))
+# Labels longer than this are extractor chrome (e.g. ~24 KB of admin-menu
+# JS leaking into one real-card label), not identifiers: truncate what the
+# batch carries (matching always runs on the full label first).
+MAX_BATCH_LABEL_CHARS = int(os.environ.get("PIPELINE_MAX_LABEL_CHARS",
+                                           "300"))
 
 _BUNDLED_OPENCODE = os.path.expanduser("~/.opencode/bin/opencode")
 OPENCODE_BIN = os.environ.get("OPENCODE_BIN",
@@ -201,13 +207,26 @@ def identity_of(snapshot):
     return {"name": name, "article": article}
 
 
-def batch_fields(snapshot):
+def batch_fields(snapshot, profile=None):
     """Unlocked snapshot fields for the draft prompt.
 
     Locked fields are omitted entirely (validator strips them downstream
     anyway); NAME/article travel inside `identity` marked DO-NOT-PROPOSE.
+
+    With a profile given, only fields matching the profile contract
+    (knowledge/categories/<slug>.json `fields` + `extra_fields`) are kept:
+    match by canonical PROP code first (PROP[32][n0] and the mangled
+    PROP_468__... form both map to PROP[32]/PROP[468]), else by normalized
+    label against the contract name/label. Options arrays travel only on
+    these matched fields, which is what shrinks real-card batches from
+    ~450 fields (~320 KB, mostly option lists) to ~25 (<30 KB).
+
+    Fallback: if NO unlocked field matches (e.g. a normalization
+    regression), the unfiltered unlocked list is kept and a warning is
+    printed, so the batch can never silently come back empty.
+    With profile=None the legacy unfiltered behavior applies.
     """
-    out = []
+    unlocked = []
     fields = snapshot.get("fields", []) if isinstance(snapshot, dict) else []
     for field in fields:
         if not isinstance(field, dict):
@@ -217,14 +236,102 @@ def batch_fields(snapshot):
         field_id = field.get("field_id")
         if not field_id:
             continue
-        out.append({
-            "field_id": str(field_id),
-            "label": str(field.get("label", "")),
-            "type": str(field.get("type", "")),
-            "options": field.get("options"),
-            "value": field.get("value"),
-        })
-    return out
+        unlocked.append(field)
+    if profile is None:
+        return [_batch_field_entry(field) for field in unlocked]
+    codes, labels = _contract_sets(profile)
+    if not codes and not labels:
+        return [_batch_field_entry(field) for field in unlocked]
+    matched = [
+        field for field in unlocked
+        if snapshot_code(field.get("field_id")) in codes
+        or norm_label(field.get("label", "")) in labels
+    ]
+    if not matched and unlocked:
+        card_id = snapshot.get("card_id", "?") \
+            if isinstance(snapshot, dict) else "?"
+        print("batch_fields: WARNING card %s: no contract match among %d "
+              "unlocked fields - keeping all (unfiltered fallback)"
+              % (card_id, len(unlocked)), flush=True)
+        return [_batch_field_entry(field) for field in unlocked]
+    return [_batch_field_entry(field) for field in matched]
+
+
+def _batch_field_entry(field):
+    label = str(field.get("label", ""))
+    if len(label) > MAX_BATCH_LABEL_CHARS:
+        label = label[:MAX_BATCH_LABEL_CHARS] + "…"
+    return {
+        "field_id": str(field.get("field_id")),
+        "label": label,
+        "type": str(field.get("type", "")),
+        "options": field.get("options"),
+        "value": field.get("value"),
+    }
+
+
+_PROP_NUM_RE = re.compile(r"^PROP\[(\d+)\]")
+_MANGLED_PROP_RE = re.compile(r"^PROP_(\d+)__")
+_PAREN_SUFFIX_RE = re.compile(r"\s*\([^()]*\)\s*$")
+
+
+def snapshot_code(field_id):
+    """Canonical contract code for a snapshot field_id.
+
+    PROP[32][304065:32] -> PROP[32]; PROP[33][] -> PROP[33];
+    PROP_468__304065_468__VALUE__TEXT_ -> PROP[468];
+    DETAIL_TEXT / IPROPERTY_TEMPLATES[...] -> unchanged (the contract
+    uses these ids verbatim).
+    """
+    if not isinstance(field_id, str) or not field_id:
+        return ""
+    match = _PROP_NUM_RE.match(field_id)
+    if match:
+        return "PROP[%s]" % match.group(1)
+    match = _MANGLED_PROP_RE.match(field_id)
+    if match:
+        return "PROP[%s]" % match.group(1)
+    return field_id
+
+
+def norm_label(text):
+    """Normalize a field label for contract comparison.
+
+    Casefolds, unifies whitespace, drops the BX.hint_replace(...) JS
+    prefix real-card labels carry (the human label follows the last
+    ');'), strips trailing ':'/'*', then trailing parenthesized units
+    ('Диаметр (мм)' -> 'диаметр').
+    """
+    text = str(text or "")
+    if "BX.hint_replace" in text:
+        cut = text.rfind(");")
+        if cut >= 0:
+            text = text[cut + 2:]
+    text = " ".join(text.casefold().split()).strip().rstrip(":*").strip()
+    text = _PAREN_SUFFIX_RE.sub("", text).strip().rstrip(":*").strip()
+    return " ".join(text.split())
+
+
+def _contract_sets(profile):
+    """(codes, normalized-labels) from a category profile contract."""
+    codes, labels = set(), set()
+    if not isinstance(profile, dict):
+        return codes, labels
+    catalog = []
+    for key in ("fields", "extra_fields"):
+        items = profile.get(key, [])
+        if isinstance(items, list):
+            catalog.extend(items)
+    for entry in catalog:
+        if not isinstance(entry, dict):
+            continue
+        code = snapshot_code(entry.get("code", ""))
+        if code:
+            codes.add(code)
+        name = norm_label(entry.get("name") or entry.get("label", ""))
+        if name:
+            labels.add(name)
+    return codes, labels
 
 
 def profile_excerpt(profile):
@@ -265,12 +372,16 @@ def build_batch_file(batch, profile, dest_path):
             {"request_id": item["request_id"],
              "card_id": item["payload"].get("card_id"),
              "identity": identity_of(item["payload"]),
-             "fields": batch_fields(item["payload"])}
+             "fields": batch_fields(item["payload"], profile)}
             for item in batch
         ],
     }
     with open(dest_path, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=2)
+    kept = [len(entry["fields"]) for entry in doc["batch"]]
+    print("batch file %s: %d cards, kept fields per card %s, %d bytes"
+          % (dest_path, len(doc["batch"]), kept,
+             os.path.getsize(dest_path)), flush=True)
     return dest_path
 
 
