@@ -19,6 +19,11 @@ knowledge/pipeline/requests/*.json
 knowledge/pipeline/results/
 knowledge/pipeline/status/
 
+# Stage 4 live-run admin preview: generated local artifact, carries live
+# public source URLs (no secrets) but is regenerable via
+# tools/render_stage4_preview.py — never commit.
+docs/stage4-preview.html
+
 # regenerable bytecode
 __pycache__/
 *.pyc
