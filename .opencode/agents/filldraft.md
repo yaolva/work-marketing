@@ -1,5 +1,6 @@
 ---
 description: Drafts Bitrix product-card field values with sources (drills pipeline draft).
+model: opencode-go/qwen3.8-flash
 mode: all
 steps: 25
 permissions:
