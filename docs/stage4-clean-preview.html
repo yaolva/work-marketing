@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 4 — чистые карточки: предпросмотр заполнения (прогон 2026-09-20)</title>
+<style>
+body { font-family: Tahoma, Verdana, Arial, sans-serif; font-size: 13px;
+  background: #edf0f3; color: #1a1a1a; margin: 0; padding: 0 0 3em; }
+.page { max-width: 1000px; margin: 0 auto; padding: 0 12px; }
+h1 { font-size: 20px; padding: 14px 4px 4px; }
+h2.cat { font-size: 16px; margin: 26px 0 8px; }
+.legend { background: #fffbe6; border: 1px solid #d9c66a; border-radius: 4px;
+  padding: 8px 12px; margin: 10px 0; }
+nav.toc { padding: 4px; }
+nav.toc a { margin-right: 10px; }
+/* mock admin form */
+.bx-admin { background: #f5f7f8; border: 1px solid #b8c0c7;
+  border-radius: 4px; overflow: hidden; }
+.bx-crumb { background: #e3e8ec; border-bottom: 1px solid #c6ccd1;
+  padding: 6px 12px; color: #333; font-size: 12px; }
+.bx-crumb b { color: #000; }
+.bx-toolbar { background: #dde2e6; border-bottom: 1px solid #c6ccd1;
+  padding: 8px 12px; }
+.bx-toolbar input { margin-right: 8px; padding: 3px 14px; }
+.bx-switch { background: #fff; border-bottom: 1px solid #c6ccd1;
+  padding: 8px 12px; }
+.bx-tabs { background: #d4dade; padding: 6px 8px 0; white-space: nowrap;
+  overflow-x: auto; }
+.bx-tab { display: inline-block; border: 1px solid #aeb6bd;
+  border-bottom: none; border-radius: 4px 4px 0 0; background: #eef1f3;
+  padding: 5px 14px; margin-right: 3px; cursor: pointer; color: #333; }
+.bx-tab.on { background: #fff; font-weight: bold; color: #000; }
+.bx-page { background: #fff; border-top: 1px solid #aeb6bd; padding: 4px 0; }
+table.adm { border-collapse: collapse; width: 100%; }
+table.adm td { border-bottom: 1px solid #e3e6e8; padding: 6px 10px;
+  vertical-align: top; }
+td.c-l { text-align: right; color: #555; }
+td.c-l label { color: #333; }
+.ratio { font-size: 11px; color: #888; margin-left: 6px; white-space: nowrap; }
+.fld input[type=text], .fld textarea, .fld select {
+  border: 1px solid #b9bcbe; border-radius: 2px; padding: 3px 5px;
+  background: #f5f6f7; color: #222; max-width: 100%; font-size: 13px; }
+.fld textarea { width: 95%; }
+.fld input[type=checkbox] { width: 15px; height: 15px; }
+tr.absent td { background: #f1f2f3; }
+tr.absent input[type=text] { background: #eceeef; color: #999; }
+.absent-hint { font-size: 11px; color: #888; font-style: italic;
+  margin-left: 8px; }
+tr.is-extra td.c-l label { color: #6a7076; }
+tr.is-extra td { background: #fafbfc; }
+tr.locked td { background: #e8e9eb; color: #777; }
+tr.locked td.c-l label { color: #777; }
+tr.locked input[type=text], tr.locked textarea, tr.locked select {
+  background: #e0e2e4; color: #777; }
+.lock { margin-left: 4px; cursor: help; }
+.lock-hint { font-size: 11px; color: #777; font-style: italic;
+  margin-top: 3px; }
+.fnote { font-size: 11px; color: #777; font-style: italic; margin-top: 3px; }
+.bx-editor { border: 1px solid #b9bcbe; border-radius: 2px; max-width: 640px; }
+.bx-ed-bar { background: #eef1f3; border-bottom: 1px solid #d4d8db;
+  padding: 3px 8px; font-size: 12px; color: #555; }
+.bx-ed-body { padding: 6px 10px; background: #fbfcfc; min-height: 2em; }
+.bx-ed-body p, .bx-ed-body ul { margin: 0.4em 0; }
+.bx-note { padding: 10px 14px; color: #666; font-style: italic; }
+footer { max-width: 1000px; margin: 2em auto 0; padding: 0 12px;
+  font-size: 11px; color: #777; }
+
+table.sum { border-collapse: collapse; background: #fff; margin: 10px 0; }
+table.sum th, table.sum td { border: 1px solid #c6ccd1; padding: 5px 12px;
+  text-align: left; }
+table.sum th { background: #e3e8ec; }
+tr.prop td.c-r { background: #fff8e1; }
+tr.prop td.c-l { background: #fff3cf; }
+tr.filled td { background: #eef7ee; }
+.ai-prop { margin-top: 6px; border-top: 1px dashed #c9a227; padding-top: 6px; }
+.ai-head { margin-bottom: 4px; }
+.ai-check { font-weight: bold; }
+.badge { display: inline-block; border-radius: 3px; padding: 1px 7px;
+  font-size: 11px; font-weight: bold; }
+.ai-badge { background: #1a73e8; color: #fff; }
+.review-badge { background: #fff3cd; border: 1px solid #d9c66a;
+  color: #7a5b00; font-weight: normal; }
+.conf { font-weight: bold; }
+.ai-src { font-size: 12px; margin-top: 4px; }
+.ai-src a { margin-right: 4px; }
+.nosrc { color: #a00; font-style: italic; }
+.ai-note { font-size: 11px; color: #555; font-style: italic; margin-top: 3px; }
+.ai-same { font-size: 11px; color: #2e7d32; margin-top: 3px; }
+.cur-cap { font-size: 11px; color: #777; margin: 2px 0; }
+.bx-editor.ai-ed { border-color: #c9a227; }
+.nofile { color: #888; font-style: italic; }
+.havefile { color: #333; }
+.radioval { color: #222; }
+.fld input[type=text], .fld textarea, .fld select {
+  border: 1px solid #b9bcbe; border-radius: 2px; padding: 3px 5px;
+  background: #f5f6f7; color: #222; max-width: 100%; font-size: 13px; }
+.fld textarea { width: 95%; }
+.prop input[type=text], .prop textarea, .prop select { background: #fff; }
+
+/* clean-run digest: proposals are GREEN (new value), empties neutral */
+tr.prop td.c-r { background: #eaf7ea; }
+tr.prop td.c-l { background: #dff0df; }
+.ai-prop { border-top-color: #4caf50; }
+.bx-editor.ai-ed { border-color: #4caf50; }
+.ai-code { font-size: 12px; color: #2e7d32; margin-top: 4px; }
+tr.noprop td.c-r { background: #fafafa; }
+.empty-badge { background: #e0e0e0; border: 1px solid #bdbdbd; color: #333;
+  font-weight: normal; }
+.empty-cap { font-size: 12px; color: #666; font-style: italic; }
+.empty-prop { border-top-color: #bdbdbd; }
+.attn { background: #fffbe6; border: 1px solid #d9c66a; border-radius: 4px;
+  padding: 8px 12px; margin: 10px 0; font-size: 13px; }
+.attn li { margin: 0.3em 0; }
+.topswitch { margin: 12px 0; }
+.topswitch input { margin-right: 8px; padding: 5px 18px; font-size: 14px; }
+.topswitch input.on { font-weight: bold; background: #fff;
+  border: 2px solid #1a73e8; border-radius: 4px; }
+.cardsec { margin-bottom: 2em; }
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Stage 4 — чистые карточки: предпросмотр заполнения (прогон 2026-09-20)</h1>
+<div class="legend">Каждая карточка показана как форма редактирования товара
+(значения — как в админке, названия полей — как в админке).
+Строки с <b style="background:#eaf7ea">зелёным фоном</b> — предложения AI:
+значение показано <b>полностью</b>, рядом уверенность и кликабельные
+источники; пометка «ручная проверка» = посмотреть человеку перед применением
+(галочка «принять» — заготовка под Stage 5, никуда не отправляется).
+Строки с пометкой «без предложения» агент намеренно оставил пустыми
+(причина указана). Серые строки с замком &#128274; — как есть в карточке,
+роботу не менять. Кнопки Сохранить/Применить/Отмена не работают — это
+картинка для проверки.</div>
+<h2>Сводка</h2>
+<table class="sum">
+<tr><th>Карточка</th><th>Товар</th><th>Предложений</th><th>На проверку</th><th>Без предложения</th></tr>
+<tr><td>330998 (ЗУБР)</td><td>Сверло по металлу ступенчатое составное 4-22 мм, 10 ступеней, ЗУБР 29673-4-22, сталь Р6М5+покрытие NiT</td><td>8</td><td>2</td><td>7</td></tr>
+<tr><td>331000 (Karnasch)</td><td>Сверло ступенчатое короткое для сквозных отверстий 6,6-11 мм Karnasch 401050060, сталь HSS-XE</td><td>11</td><td>2</td><td>4</td></tr>
+<tr><td><b>Итого</b></td><td></td><td><b>19</b></td>
+<td><b>4</b></td><td><b>11</b></td></tr>
+</table>
+<div class="topswitch">
+<input type="button" id="sw-330998" class="on" value="Карточка 330998 (ЗУБР)" onclick="cleanSwitch('330998')">
+<input type="button" id="sw-331000" value="Карточка 331000 (Karnasch)" onclick="cleanSwitch('331000')">
+</div>
+<section class="cardsec" id="card-330998">
+<h2 class="cat">Карточка 330998 — Сверло по металлу ступенчатое составное 4-22 мм, 10 ступеней, ЗУБР 29673-4-22, сталь Р6М5+покрытие NiT <small>(артикул 29673-4-22; предложений: 8, на проверку: 2, без предложения: 7)</small></h2>
+<div class="attn"><b>На что обратить внимание при проверке:</b><ul><li><b>Материал</b> («Материал сверла» и «Материал/покрытие», пометка «ручная проверка»): производитель подтверждает сталь Р6М5, но в названии товара заявлено покрытие NiT. Если покрытие подтверждается — выбрать вариант с TiN (код 1857), иначе оставить предложенное.</li><li><b>Вес, длина (общая и рабочая), диаметр, хвостовик</b> — в открытых источниках этих цифр для 29673-4-22 нет, поля оставлены пустыми (см. строки «без предложения»).</li></ul></div>
+<div class="bx-admin" id="av-330998">
+<div class="bx-crumb">Продукция: Товар: <b>Сверло по металлу ступенчатое составное 4-22 мм, 10 ступеней, ЗУБР 29673-4-22, сталь Р6М5+покрытие NiT</b> — Редактирование</div>
+<div class="bx-toolbar"><input type="button" value="Сохранить" disabled> <input type="button" value="Применить" disabled> <input type="button" value="Отмена" disabled></div>
+<div class="bx-tabs"><span class="bx-tab on" data-cat="330998" data-tab="Товар" onclick="avTab(this)">Товар</span><span class="bx-tab" data-cat="330998" data-tab="Файлы и Характеристики" onclick="avTab(this)">Файлы и Характеристики</span><span class="bx-tab" data-cat="330998" data-tab="Описание" onclick="avTab(this)">Описание</span><span class="bx-tab" data-cat="330998" data-tab="SEO" onclick="avTab(this)">SEO</span><span class="bx-tab" data-cat="330998" data-tab="Доп. свойства" onclick="avTab(this)">Доп. свойства</span></div>
+<div class="bx-page" data-tab="Товар"><table class="adm">
+<tr class="fld locked"><td class="c-l" width="40%"><label title="PROP[104][330998:104]">Артикул: <span class="lock" title="роботу не менять">&#128274;</span></label></td><td class="c-r" width="60%"><input type="text" size="30" readonly value="29673-4-22"><div class="lock-hint">заполняется системой / роботу не менять</div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="CAT_BASE_WEIGHT">Вес (грамм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value="0"><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: no public page with weight found for ZUBR 29673-4-22</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="CAT_BASE_LENGTH">Длина (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: overall length for 29673-4-22 not confirmed on any fetched page</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="Файлы и Характеристики" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[32][n0]">Бренд:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.95</span></div><div class="cur-cap">Предложение:</div><input type="text" size="30" readonly value="ЗУБР"><div class="ai-src">Источники: <a href="https://zubr.ru/" target="_blank" rel="noopener" title="https://zubr.ru/">[1]</a> <a href="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm" target="_blank" rel="noopener" title="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm">[2]</a></div><div class="ai-note">Примечание агента: ZUBR is manufacturer brand per identity and manufacturer site</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[31][n0]">Диаметр (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced/ambiguous: product covers 4-22 mm range, field expects a single number; manual choice needed</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[30][n0]">Длина (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: overall length for 29673-4-22 not confirmed</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[311][n0]">Рабочая длина (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: working length not published for 29673-4-22</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[49][n0]">Вес (г):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: weight in grams not published for 29673-4-22</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[299][]">Тип хвостовика:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><select disabled><option selected>(не установлено)</option></select><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: shank type for 29673-4-22 not verified (ZUBR uses three-flat on some step-drill series, hex 1/4 on others)</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[317][]">Назначение сверла:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><select disabled><option selected>(не установлено)</option></select><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.70</span></div><div class="cur-cap">Предложение:</div><select disabled><option selected>Металл</option></select><div class="ai-code">Значение для админки: Металл (код 831)</div><div class="ai-src">Источники: <a href="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm" target="_blank" rel="noopener" title="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm">[1]</a></div><div class="ai-note">Примечание агента: ZUBR step drills declared for steels and non-ferrous metals</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[316][]">Материал сверла:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><select disabled><option selected>(не установлено)</option></select><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.50</span> <span class="badge review-badge">ручная проверка</span></div><div class="cur-cap">Предложение:</div><select disabled><option selected>Р6М5</option></select><div class="ai-code">Значение для админки: Р6М5 (код 1467)</div><div class="ai-src">Источники: <a href="https://samorezik.shop/catalog/sverla-po-metallu-zubr" target="_blank" rel="noopener" title="https://samorezik.shop/catalog/sverla-po-metallu-zubr">[1]</a> <a href="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm" target="_blank" rel="noopener" title="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm">[2]</a></div><div class="ai-note">Примечание агента: Р6М5 confirmed for ZUBR step drills; identity name also mentions NiT coating, so option 1857 (Р6М5 TiN) may be more precise - verify coating</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[47][n0]">Материал:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.60</span> <span class="badge review-badge">ручная проверка</span></div><div class="cur-cap">Предложение:</div><input type="text" size="30" readonly value="Быстрорежущая сталь Р6М5"><div class="ai-src">Источники: <a href="https://samorezik.shop/catalog/sverla-po-metallu-zubr" target="_blank" rel="noopener" title="https://samorezik.shop/catalog/sverla-po-metallu-zubr">[1]</a> <a href="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm" target="_blank" rel="noopener" title="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm">[2]</a></div><div class="ai-note">Примечание агента: base material per brand series; exact coating designation (NiT/TiN) not verified on a product page</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="Описание" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="DETAIL_TEXT">Детальное описание:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><span class="nofile">(пусто — заготовка шаблона)</span><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.75</span></div><div class="cur-cap">Предложение:</div><div class="bx-editor ai-ed"><div class="bx-ed-body"><p style="text-align: justify;">Ступенчатое сверло ЗУБР 29673-4-22 с десятью ступенями в диапазоне 4–22 мм предназначено для сверления и рассверливания отверстий в листовой стали, цветных металлах и тонкостенном профиле. Одно такое сверло заменяет набор спиральных сверл: диаметр отверстия выбирается по номеру ступени, фаска снимается в том же проходе, а кромка остается ровной даже на тонком металле. Режущая часть изготовлена из быстрорежущей стали Р6М5, покрытие повышает износостойкость и снижает налипание стружки. Инструмент надежно фиксируется в патроне дрели или шуруповерта и подходит для электромонтажа, сборки корпусов и ремонтных работ.</p></div></div><div class="ai-src">Источники: <a href="https://kornor.ru/blog/ugolok-pokupatelya/osobennosti-primeneniya-stupenchatykh-sverl.html" target="_blank" rel="noopener" title="https://kornor.ru/blog/ugolok-pokupatelya/osobennosti-primeneniya-stupenchatykh-sverl.html">[1]</a> <a href="https://temp-bp.ru/faq/articles/stati-po-metalloobrabotke/chto-takoe-stupenchatoe-sverlo" target="_blank" rel="noopener" title="https://temp-bp.ru/faq/articles/stati-po-metalloobrabotke/chto-takoe-stupenchatoe-sverlo">[2]</a> <a href="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm" target="_blank" rel="noopener" title="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm">[3]</a></div><div class="ai-note">Примечание агента: retail-style paraphrase, no verbatim manufacturer text; numeric specs intentionally left generic</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP_468__n0__VALUE__TEXT_">Особенности товара:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><span class="nofile">(пусто — заготовка шаблона)</span><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.75</span></div><div class="cur-cap">Предложение:</div><div class="bx-editor ai-ed"><div class="bx-ed-body"><ul style="text-align: justify;">
+<li>10 ступеней в диапазоне 4–22 мм — одно сверло заменяет набор спиральных сверл.</li>
+<li>Быстрорежущая сталь Р6М5 с износостойким покрытием.</li>
+<li>Ровная кромка и одновременное снятие фаски при работе с листовым металлом.</li>
+<li>Подходит для стали, цветных металлов и тонкостенного профиля.</li>
+<li>Надежная фиксация в патроне дрели или шуруповерта.</li>
+</ul></div></div><div class="ai-src">Источники: <a href="https://kornor.ru/blog/ugolok-pokupatelya/osobennosti-primeneniya-stupenchatykh-sverl.html" target="_blank" rel="noopener" title="https://kornor.ru/blog/ugolok-pokupatelya/osobennosti-primeneniya-stupenchatykh-sverl.html">[1]</a> <a href="https://temp-bp.ru/faq/articles/stati-po-metalloobrabotke/chto-takoe-stupenchatoe-sverlo" target="_blank" rel="noopener" title="https://temp-bp.ru/faq/articles/stati-po-metalloobrabotke/chto-takoe-stupenchatoe-sverlo">[2]</a></div><div class="ai-note">Примечание агента: benefits paraphrased from general step-drill sources; no manufacturer text copied</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="SEO" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]">Шаблон META KEYWORDS</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><textarea rows="2" readonly>{=lower this.Name}</textarea><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.70</span></div><div class="cur-cap">Предложение:</div><textarea rows="3" readonly>сверло ступенчатое зубр, сверло ступенчатое 4-22 мм, сверло по металлу ступенчатое 10 ступеней, сверло р6м5</textarea><div class="ai-src">Источники: <a href="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm" target="_blank" rel="noopener" title="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm">[1]</a></div><div class="ai-note">Примечание агента: keyword list template instead of current {=lower this.Name}</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="Доп. свойства" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP_506__n0__VALUE__TEXT_">Ключевики для поиска:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><span class="nofile">(пусто — заготовка шаблона)</span><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.70</span></div><div class="cur-cap">Предложение:</div><textarea rows="3" readonly>сверло ступенчатое по металлу зубр 29673-4-22 4-22 мм 10 ступеней сталь р6м5 покрытие ступенчатое сверло для листового металла и профиля сверло по металлу для дрели и шуруповерта рассверливание отверстий инструмент для электромонтажа</textarea><div class="ai-src">Источники: <a href="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm" target="_blank" rel="noopener" title="https://zubr-rus.ru/sverlo-zubr-master-stupenchatoe-po-stalyam-i-cvet-met-bystrorezhushchaya-stal-d-4-30mm-14stup-d-4-30-l-100mm-trekhgran-hv-10mm">[1]</a> <a href="https://kornor.ru/blog/ugolok-pokupatelya/osobennosti-primeneniya-stupenchatykh-sverl.html" target="_blank" rel="noopener" title="https://kornor.ru/blog/ugolok-pokupatelya/osobennosti-primeneniya-stupenchatykh-sverl.html">[2]</a></div><div class="ai-note">Примечание агента: search keywords composed from product name and category description</div></div></td></tr>
+</table></div>
+</div>
+</section>
+<section class="cardsec" id="card-331000" style="display:none">
+<h2 class="cat">Карточка 331000 — Сверло ступенчатое короткое для сквозных отверстий 6,6-11 мм Karnasch 401050060, сталь HSS-XE <small>(артикул 401050060; предложений: 11, на проверку: 2, без предложения: 4)</small></h2>
+<div class="attn"><b>На что обратить внимание при проверке:</b><ul><li><b>Рабочая длина 47 мм</b> взята из заводской таблицы как L2 из тройки 95/47/15 — проверить, что L2 правильно ложится в смысл поля «Рабочая длина».</li><li><b>Тип хвостовика «Цилиндрический»</b> (таблица производителя, D3=11 мм) — подтвердить перед применением.</li><li><b>Материал HSS-XE отсутствует в справочнике</b> значений (ближайший — HSS) — решение за человеком; поле оставлено пустым.</li><li><b>Диаметр и вес — на человеке:</b> у товара два диаметра (пилот 6,6 мм и зенковка 11 мм), а вес производитель не публикует.</li></ul></div>
+<div class="bx-admin" id="av-331000">
+<div class="bx-crumb">Продукция: Товар: <b>Сверло ступенчатое короткое для сквозных отверстий 6,6-11 мм Karnasch 401050060, сталь HSS-XE</b> — Редактирование</div>
+<div class="bx-toolbar"><input type="button" value="Сохранить" disabled> <input type="button" value="Применить" disabled> <input type="button" value="Отмена" disabled></div>
+<div class="bx-tabs"><span class="bx-tab on" data-cat="331000" data-tab="Товар" onclick="avTab(this)">Товар</span><span class="bx-tab" data-cat="331000" data-tab="Файлы и Характеристики" onclick="avTab(this)">Файлы и Характеристики</span><span class="bx-tab" data-cat="331000" data-tab="Описание" onclick="avTab(this)">Описание</span><span class="bx-tab" data-cat="331000" data-tab="SEO" onclick="avTab(this)">SEO</span><span class="bx-tab" data-cat="331000" data-tab="Доп. свойства" onclick="avTab(this)">Доп. свойства</span></div>
+<div class="bx-page" data-tab="Товар"><table class="adm">
+<tr class="fld locked"><td class="c-l" width="40%"><label title="PROP[104][331000:104]">Артикул: <span class="lock" title="роботу не менять">&#128274;</span></label></td><td class="c-r" width="60%"><input type="text" size="30" readonly value="401050060"><div class="lock-hint">заполняется системой / роботу не менять</div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="CAT_BASE_WEIGHT">Вес (грамм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value="0"><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: manufacturer page lists no weight for 401050060</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="CAT_BASE_LENGTH">Длина (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.90</span></div><div class="cur-cap">Предложение:</div><input type="text" size="30" readonly value="95"><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: L1 total length = 95 mm from manufacturer variation table for code 401050060</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="Файлы и Характеристики" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[32][n0]">Бренд:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.95</span></div><div class="cur-cap">Предложение:</div><input type="text" size="30" readonly value="Karnasch"><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: brand per manufacturer site and identity</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[31][n0]">Диаметр (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced/ambiguous: product has two diameters (pilot 6.6 mm, counterbore 11 mm); single-number field needs manual choice</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[30][n0]">Длина (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.90</span></div><div class="cur-cap">Предложение:</div><input type="text" size="30" readonly value="95"><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: L1 = 95 mm from manufacturer table</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[311][n0]">Рабочая длина (мм):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.40</span> <span class="badge review-badge">ручная проверка</span></div><div class="cur-cap">Предложение:</div><input type="text" size="30" readonly value="47"><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: manufacturer table L1/L2/L3 = 95/47/15 mm; L2 mapped to working length - confirm mapping</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[49][n0]">Вес (г):</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: unsourced: no weight data on manufacturer or supplier pages for 401050060</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[299][]">Тип хвостовика:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><select disabled><option selected>(не установлено)</option></select><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.50</span> <span class="badge review-badge">ручная проверка</span></div><div class="cur-cap">Предложение:</div><select disabled><option selected>Цилиндрический</option></select><div class="ai-code">Значение для админки: Цилиндрический (код 784)</div><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: stub subland drills for NC machines use cylindrical shank (table D3=11 mm); confirm before applying</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[317][]">Назначение сверла:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><select disabled><option selected>(не установлено)</option></select><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.70</span></div><div class="cur-cap">Предложение:</div><select disabled><option selected>Металл</option></select><div class="ai-code">Значение для админки: Металл (код 831)</div><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: compatible materials listed as steel, stainless, cast iron, copper, brass, bronze, aluminium; only &#x27;Металл&#x27; set - 845/1975 could be added</div></div></td></tr>
+<tr class="fld noprop"><td class="c-l" width="40%"><label title="PROP[316][]">Материал сверла:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><select disabled><option selected>(не установлено)</option></select><div class="ai-prop empty-prop"><span class="badge empty-badge">без предложения</span> <span class="empty-cap">поле оставлено пустым намеренно — заполнить вручную</span><div class="ai-note">Причина: no_matching_option: material is HSS-XE, not present in options (closest is HSS 1684) - manual decision needed</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP[47][n0]">Материал:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><input type="text" size="30" readonly value=""><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.80</span></div><div class="cur-cap">Предложение:</div><input type="text" size="30" readonly value="Высоколегированная быстрорежущая сталь HSS-XE"><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: material per manufacturer product description</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="Описание" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="DETAIL_TEXT">Детальное описание:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><span class="nofile">(пусто — заготовка шаблона)</span><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.80</span></div><div class="cur-cap">Предложение:</div><div class="bx-editor ai-ed"><div class="bx-ed-body"><p style="text-align: justify;">Короткое ступенчатое сверло (субланд) Karnasch 401050060 из высоколегированной быстрорежущей стали HSS-XE предназначено для сверления сквозных отверстий и одновременной зенковки 180° под потайные винты. Ступень 6,6 мм формирует базовое отверстие, ступень 11 мм выполняет зенковку под головку крепежа по DIN 74 (форма H, J, K), поэтому отверстие и фаска получаются строго соосными за один проход. Общая длина сверла 95 мм, короткая (stub) конструкция и узкие допуски по соосности делают инструмент пригодным для станков с ЧПУ. Специальная сталь XE дает значительно больший ресурс по сравнению с обычной HSS-сталью; сверло применяется по стали, нержавеющей стали, чугуну, алюминию и цветным металлам.</p></div></div><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: retail-style paraphrase of manufacturer spec; no verbatim marketing text copied</div></div></td></tr>
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP_468__n0__VALUE__TEXT_">Особенности товара:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><span class="nofile">(пусто — заготовка шаблона)</span><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.80</span></div><div class="cur-cap">Предложение:</div><div class="bx-editor ai-ed"><div class="bx-ed-body"><ul style="text-align: justify;">
+<li>Сверление и зенковка 180° за один проход — отверстие и фаска строго соосны.</li>
+<li>Высоколегированная сталь HSS-XE: заметно больший ресурс, чем у обычной HSS-стали.</li>
+<li>Короткая (stub) конструкция и высокая точность центрирования — подходит для станков с ЧПУ.</li>
+<li>Зенковка под потайные винты по DIN 74, форма H, J, K.</li>
+<li>Работает по стали, нержавеющей стали, чугуну, алюминию и цветным металлам.</li>
+</ul></div></div><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: benefits paraphrased from manufacturer product description</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="SEO" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]">Шаблон META KEYWORDS</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><textarea rows="2" readonly>{=lower this.Name}</textarea><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.70</span></div><div class="cur-cap">Предложение:</div><textarea rows="3" readonly>karnasch 401050060, сверло ступенчатое 6,6-11 мм, субланд сверло, сверло с зенковкой для сквозных отверстий, hss-xe</textarea><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: keyword list template instead of current {=lower this.Name}</div></div></td></tr>
+</table></div>
+<div class="bx-page" data-tab="Доп. свойства" style="display:none"><table class="adm">
+<tr class="fld prop"><td class="c-l" width="40%"><label title="PROP_506__n0__VALUE__TEXT_">Ключевики для поиска:</label></td><td class="c-r" width="60%"><div class="cur-cap">Сейчас:</div><span class="nofile">(пусто — заготовка шаблона)</span><div class="ai-prop"><div class="ai-head"><label class="ai-check"><input type="checkbox" disabled checked> принять</label> <span class="badge ai-badge">AI</span> <span class="conf" title="уверенность предложения">0.70</span></div><div class="cur-cap">Предложение:</div><textarea rows="3" readonly>сверло ступенчатое karnasch 401050060 короткое для сквозных отверстий 6,6-11 мм сталь hss-xe субланд сверло комбинированное сверление и зенковка 180 градусов сверло под потайные винты din 74 по металлу нержавеющей стали чугуну алюминию для станков с чпу</textarea><div class="ai-src">Источники: <a href="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/" target="_blank" rel="noopener" title="https://karnasch.tools/en/all-products/sinking-tools/stub-subland-drills/401050-hss-xe-stub-subland-drill/">[1]</a></div><div class="ai-note">Примечание агента: search keywords composed from manufacturer spec and product name</div></div></td></tr>
+</table></div>
+</div>
+</section>
+</div>
+<footer>Сгенерировано скриптом tools/render_stage4_clean_preview.py из
+knowledge/pipeline/requests/330998-*.json + 331000-*.json и
+knowledge/pipeline/results/330998-*.json + 331000-*.json (прогон 2026-09-20).
+Локальный файл; внешние ссылки — только публичные источники предложений.</footer>
+<script>
+function avTab(btn) {
+  var cat = btn.getAttribute('data-cat'), tab = btn.getAttribute('data-tab');
+  var root = document.getElementById('av-' + cat);
+  var tabs = root.querySelectorAll('.bx-tab'), pages = root.querySelectorAll('.bx-page');
+  for (var i = 0; i < tabs.length; i++)
+    tabs[i].className = 'bx-tab' + (tabs[i].getAttribute('data-tab') === tab ? ' on' : '');
+  for (var j = 0; j < pages.length; j++)
+    pages[j].style.display = pages[j].getAttribute('data-tab') === tab ? '' : 'none';
+}
+function avSwitch(sel) {
+  var cat = sel.getAttribute('data-cat'), idx = sel.selectedIndex;
+  var d = AVDATA[cat];
+  var els = document.querySelectorAll('[data-avcat="' + cat + '"][data-avkey]');
+  for (var i = 0; i < els.length; i++) {
+    var el = els[i], key = el.getAttribute('data-avkey');
+    var arr = d.vals[key] || [], v = idx < arr.length ? arr[idx] : '';
+    if (el.className.indexOf('av-rich') >= 0) {
+      var hr = d.html[key] || [];
+      el.innerHTML = idx < hr.length ? hr[idx] : '';
+    } else if (el.type === 'checkbox') {
+      el.checked = (v === 'Y' || v === 'y' || v === '1');
+    } else if (el.tagName === 'SELECT') {
+      el.options[0].text = v;
+    } else {
+      el.value = v;
+    }
+  }
+  var t = document.getElementById('av-title-' + cat);
+  if (t) t.textContent = d.cards[idx];
+  var ni = document.getElementById('av-name-' + cat);
+  if (ni) ni.value = d.cards[idx];
+}
+
+function cleanSwitch(card) {
+  for (var i = 0; i < ["330998", "331000"].length; i++) {
+    var c = ["330998", "331000"][i];
+    document.getElementById('card-' + c).style.display =
+      (c === card ? '' : 'none');
+    document.getElementById('sw-' + c).className =
+      (c === card ? 'on' : '');
+  }
+}
+</script>
+</body>
+</html>
