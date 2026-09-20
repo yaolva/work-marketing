@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.1.0
-// @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Never modifies DOM fields, never saves, never sends data anywhere except the configured local bridge on demand.
+// @version      1.2.0
+// @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
 // @match        file:///*.html*
@@ -112,6 +112,9 @@
       });
       GM_registerMenuCommand('Send snapshot to bridge (echo test)', function () {
         sendSnapshotToBridge();
+      });
+      GM_registerMenuCommand('Get fill plan (diff preview)', function () {
+        requestFillPlan();
       });
     } catch (e) { /* menu command is nice-to-have only */ }
   }
@@ -519,10 +522,1045 @@
     };
   }
 
+  // ---- Stage 5 diff-preview + apply (additive) ----
+  // DRY RUN by default: checked values are written visibly into the live
+  // form, but this script NEVER clicks Save/Apply — saving stays
+  // owner-only. Locked fields are filtered twice: once when the plan
+  // arrives (never rendered as writable rows) and once before apply.
+  // Selectors below build on field name/id attributes only, never on
+  // cosmetic CSS classes (project rule).
+
+  var FILL_CONFIDENCE_THRESHOLD = 0.7;
+  var FILL_EDITOR_WAIT_MS = 8000;
+  var FILL_DROPDOWN_WAIT_MS = 700;
+
+  // Rich-text field ids on this site that Bitrix renders through
+  // BXHtmlEditor (visual editor hides the real textarea, id bxed_<name>).
+  // These need the editor SetContent path, NOT the native value setter.
+  var RICH_TEXT_IDS = ['DETAIL_TEXT', 'PROP_468__', 'PROP_506__'];
+
+  var unsavedApplied = false; // set on first successful apply
+
+  function isRichTextId(fieldId) {
+    if (fieldId === 'DETAIL_TEXT') { return true; }
+    for (var i = 0; i < RICH_TEXT_IDS.length; i++) {
+      if (fieldId.indexOf(RICH_TEXT_IDS[i]) === 0) { return true; }
+    }
+    return false;
+  }
+
+  function escHtml(s) {
+    return String(s === null || s === undefined ? '' : s).replace(
+      /[&<>"']/g,
+      function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;',
+                 '"': '&quot;', "'": '&#39;' }[c];
+      });
+  }
+
+  function fmtVal(v) {
+    if (v === null || v === undefined || v === '') { return '(пусто)'; }
+    if (v === true) { return 'да'; }
+    if (v === false) { return 'нет'; }
+    if (Object.prototype.toString.call(v) === '[object Array]') {
+      return v.length ? v.join(', ') : '(пусто)';
+    }
+    return String(v);
+  }
+
+  function shortVal(v, maxLen) {
+    var s = fmtVal(v);
+    if (s.length > maxLen) { return s.slice(0, maxLen) + '…'; }
+    return s;
+  }
+
+  function coerceConfidence(v) {
+    var n = parseFloat(v);
+    if (isNaN(n)) { return 0; }
+    if (n < 0) { return 0; }
+    if (n > 1) { return 1; }
+    return n;
+  }
+
+  function asArray(v) {
+    if (v === null || v === undefined) { return []; }
+    if (Object.prototype.toString.call(v) === '[object Array]') { return v; }
+    return [v];
+  }
+
+  function optionTextFor(snapField, value) {
+    // Resolve an option VALUE code to its visible text for the preview.
+    if (!snapField || !snapField.options) { return null; }
+    var w = String(value);
+    for (var i = 0; i < snapField.options.length; i++) {
+      var o = snapField.options[i];
+      if (o && String(o.value) === w && (o.text || '').trim() !== '') {
+        return o.text + ' (код ' + w + ')';
+      }
+    }
+    return null;
+  }
+
+  function fmtProposed(item, snapField) {
+    var vals = asArray(item.value);
+    var parts = [];
+    for (var i = 0; i < vals.length; i++) {
+      var t = optionTextFor(snapField, vals[i]);
+      parts.push(t !== null ? t : fmtVal(vals[i]));
+    }
+    return parts.length ? parts.join(', ') : '(пусто)';
+  }
+
+  // One-shot bridge request: connect, send, take the first reply, close.
+  function bridgeRequest(message, cb) {
+    var url = getStored(BRIDGE_URL_KEY, null);
+    var token = getStored(BRIDGE_TOKEN_KEY, null);
+    if (!url || !token) {
+      cb(new Error('bridge URL/token not configured (menu: Set bridge URL and token).'));
+      return;
+    }
+    var ws = null;
+    var done = false;
+    var timer = null;
+    function finish(err, reply) {
+      if (done) { return; }
+      done = true;
+      if (timer) { clearTimeout(timer); }
+      try { if (ws) { ws.close(); } } catch (e) {}
+      cb(err, reply);
+    }
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      cb(e);
+      return;
+    }
+    timer = setTimeout(function () {
+      finish(new Error('bridge timeout after ' + BRIDGE_TIMEOUT_MS + ' ms. ' +
+        'Is `docker compose up -d` running in WSL?'));
+    }, BRIDGE_TIMEOUT_MS);
+    ws.onopen = function () {
+      try {
+        ws.send(JSON.stringify(message));
+      } catch (e) {
+        finish(e);
+      }
+    };
+    ws.onmessage = function (ev) {
+      var reply;
+      try {
+        reply = JSON.parse(ev.data);
+      } catch (e) {
+        finish(new Error('non-JSON bridge reply'));
+        return;
+      }
+      finish(null, reply);
+    };
+    ws.onerror = function () {
+      finish(new Error('bridge unreachable: connection refused. ' +
+        'Check `docker compose ps` / `docker logs` in WSL.'));
+    };
+  }
+
+  function bridgeToken() {
+    return getStored(BRIDGE_TOKEN_KEY, null);
+  }
+
+  function requestFillPlan() {
+    var access = checkAccess();
+    if (!access.ok) {
+      toast('domain not in allowlist, plan not requested.', true);
+      return;
+    }
+    if (!bridgeToken()) {
+      toast('bridge token not configured (menu: Set bridge URL and token).', true);
+      return;
+    }
+    var snap;
+    try {
+      snap = snapshot();
+    } catch (e) {
+      warn('snapshot failed, plan not requested:', e);
+      toast('snapshot failed, plan not requested.', true);
+      return;
+    }
+    var cardId = snap.card_id || queryParam('ID');
+    if (!cardId) {
+      toast('card_id not found on this page, plan not requested.', true);
+      return;
+    }
+    openOverlayShell(String(cardId));
+    overlayStatus('Запрос плана у моста…');
+    bridgeRequest({ type: 'fill_plan_request', token: bridgeToken(),
+                    card_id: String(cardId) },
+      function (err, reply) {
+        if (err) {
+          warn('fill_plan request failed:', err);
+          overlayStatus('Ошибка запроса: ' + err.message, true);
+          return;
+        }
+        if (!reply) {
+          overlayStatus('Пустой ответ моста.', true);
+          return;
+        }
+        if (reply.type === 'error') {
+          warn('bridge refused fill_plan:', reply.code, reply.message);
+          if (reply.code === 'not_found') {
+            overlayStatus('Плана для карточки ' + cardId + ' у моста пока нет. ' +
+              'Сначала отправьте снимок (Send snapshot to bridge) и дождитесь готового плана.', true);
+          } else {
+            overlayStatus('Мост отказал: ' + reply.code + ' — ' + reply.message, true);
+          }
+          return;
+        }
+        if (reply.type !== 'fill_plan' ||
+            !reply.fill_plan ||
+            Object.prototype.toString.call(reply.fill_plan.items) !== '[object Array]') {
+          overlayStatus('Неожиданный ответ моста (см. консоль).', true);
+          warn('fill_plan: unexpected reply:', reply);
+          return;
+        }
+        try { window.__bitrixFillPlan = reply; } catch (e) {}
+        try {
+          if (typeof unsafeWindow !== 'undefined' && unsafeWindow) {
+            unsafeWindow.__bitrixFillPlan = reply;
+          }
+        } catch (e) {}
+        try {
+          window.localStorage.setItem('bitrix-card-fill:last-fill-plan',
+            JSON.stringify(reply));
+        } catch (e) {}
+        renderPlanRows(snap, reply);
+      });
+  }
+
+  // ---- Overlay (admin-mock styling, portable inline CSS) ----
+
+  var OVERLAY_CSS =
+    '#bcf5-overlay{position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483646;' +
+    'background:rgba(40,45,50,.45);overflow:auto;padding:24px 12px;}' +
+    '#bcf5-panel{max-width:940px;margin:0 auto;background:#f5f7f8;border:1px solid #b8c0c7;' +
+    'border-radius:6px;font:13px Tahoma,Verdana,Arial,sans-serif;color:#1a1a1a;}' +
+    '#bcf5-head{background:#dde2e6;border-bottom:1px solid #c6ccd1;padding:10px 14px;' +
+    'font-weight:bold;font-size:14px;}' +
+    '#bcf5-head small{font-weight:normal;color:#555;}' +
+    '#bcf5-close{float:right;cursor:pointer;border:1px solid #aeb6bd;background:#eef1f3;' +
+    'border-radius:4px;padding:2px 10px;font-size:13px;}' +
+    '#bcf5-status{padding:8px 14px;background:#fffbe6;border-bottom:1px solid #d9c66a;}' +
+    '#bcf5-status.err{background:#fdecea;border-bottom-color:#c00;}' +
+    '#bcf5-rows{padding:4px 0;background:#fff;border-bottom:1px solid #aeb6bd;}' +
+    '.bcf5-row{border-bottom:1px solid #e3e6e8;padding:8px 14px;}' +
+    '.bcf5-row.applied-ok{border-left:5px solid #4caf50;background:#f2faf2;}' +
+    '.bcf5-row.applied-fail{border-left:5px solid #c00;background:#fdf3f3;}' +
+    '.bcf5-lab{font-weight:bold;}' +
+    '.bcf5-fid{font:11px monospace;color:#777;margin-left:8px;}' +
+    '.bcf5-badge{display:inline-block;border-radius:3px;padding:1px 7px;font-size:11px;' +
+    'font-weight:bold;background:#1a73e8;color:#fff;margin-left:6px;}' +
+    '.bcf5-review{background:#fff3cd;border:1px solid #d9c66a;color:#7a5b00;font-weight:normal;}' +
+    '.bcf5-lock{background:#e0e2e4;border:1px solid #b9bcbe;color:#555;font-weight:normal;}' +
+    '.bcf5-conf{font-weight:bold;margin-left:6px;}' +
+    '.bcf5-cur{color:#333;margin-top:4px;} .bcf5-prop{color:#0b5d1e;margin-top:2px;}' +
+    '.bcf5-cap{font-size:11px;color:#777;}' +
+    '.bcf5-src{font-size:12px;margin-top:3px;} .bcf5-src a{margin-right:6px;}' +
+    '.bcf5-note{font-size:11px;color:#555;font-style:italic;margin-top:3px;}' +
+    '.bcf5-apply{margin-top:6px;} .bcf5-stat{margin-left:10px;font-weight:bold;}' +
+    '.bcf5-stat.ok{color:#2e7d32;} .bcf5-stat.fail{color:#c00;} .bcf5-stat.manual{color:#7a5b00;}' +
+    '.bcf5-locknote{font-size:11px;color:#777;font-style:italic;margin-top:3px;}' +
+    '#bcf5-btns{padding:10px 14px;background:#eef1f3;}' +
+    '#bcf5-btns input{margin-right:8px;padding:4px 16px;font-size:13px;}' +
+    '#bcf5-report{padding:10px 14px;background:#fff;display:none;border-top:1px solid #aeb6bd;}' +
+    '.bcf5-rep-row{border-bottom:1px solid #eee;padding:6px 0;}' +
+    '.bcf5-rep-row input[type=text]{width:60%;margin-left:8px;}' +
+    '#bcf5-foot{padding:8px 14px;font-size:11px;color:#666;font-style:italic;' +
+    'border-top:1px solid #c6ccd1;background:#f5f7f8;}';
+
+  function ensureOverlayCss() {
+    try {
+      if (document.getElementById('bcf5-css')) { return; }
+      var st = document.createElement('style');
+      st.id = 'bcf5-css';
+      st.type = 'text/css';
+      st.appendChild(document.createTextNode(OVERLAY_CSS));
+      (document.head || document.documentElement).appendChild(st);
+    } catch (e) { /* overlay still works, unstyled */ }
+  }
+
+  function overlayEl() {
+    return document.getElementById('bcf5-overlay');
+  }
+
+  function openOverlayShell(cardId) {
+    ensureOverlayCss();
+    closeOverlay(true);
+    var ov = document.createElement('div');
+    ov.id = 'bcf5-overlay';
+    var panel = '' +
+      '<div id="bcf5-panel">' +
+      '<div id="bcf5-head">План заполнения <small>карточка ' + escHtml(cardId) + '</small>' +
+      '<span id="bcf5-close" title="Закрыть">✕</span></div>' +
+      '<div id="bcf5-status">…</div>' +
+      '<div id="bcf5-rows"></div>' +
+      '<div id="bcf5-btns">' +
+      '<input type="button" id="bcf5-apply" value="Применить отмеченные" disabled> ' +
+      '<input type="button" id="bcf5-retry" value="Заново"> ' +
+      '<input type="button" id="bcf5-x" value="Закрыть">' +
+      '</div>' +
+      '<div id="bcf5-report"></div>' +
+      '<div id="bcf5-foot">Черновой прогон (dry run): значения вносятся в форму, ' +
+      'но скрипт никогда не нажимает «Сохранить»/«Применить» — сохранение всегда за вами. ' +
+      'Поля с замком &#128274; роботу не менять: они не выводятся как изменяемые.</div>' +
+      '</div>';
+    ov.innerHTML = panel;
+    document.body.appendChild(ov);
+    function byId(id) { return document.getElementById(id); }
+    byId('bcf5-close').onclick = function () { closeOverlay(); };
+    byId('bcf5-x').onclick = function () { closeOverlay(); };
+    byId('bcf5-retry').onclick = function () { requestFillPlan(); };
+    byId('bcf5-apply').onclick = function () { applyChecked(); };
+  }
+
+  function closeOverlay(silent) {
+    try {
+      var ov = overlayEl();
+      if (ov) { ov.remove(); }
+    } catch (e) {}
+    if (!silent) { log('diff overlay closed.'); }
+  }
+
+  function overlayStatus(text, isError) {
+    var el = document.getElementById('bcf5-status');
+    if (!el) {
+      if (isError) { toast(text, true); }
+      return;
+    }
+    el.textContent = text;
+    el.className = isError ? 'err' : '';
+  }
+
+  function renderPlanRows(snap, reply) {
+    var byId = {};
+    for (var i = 0; i < snap.fields.length; i++) {
+      byId[snap.fields[i].field_id] = snap.fields[i];
+    }
+    var items = reply.fill_plan.items;
+    var rows = [];
+    var lockedSkipped = [];
+    var unchecked = 0;
+    for (var k = 0; k < items.length; k++) {
+      var item = items[k];
+      if (!item || typeof item.field_id !== 'string') { continue; }
+      var sf = byId[item.field_id] || null;
+      var label = (sf && sf.label) || item.label || item.field_id;
+      if ((sf && sf.locked) || isLocked(item.field_id, label)) {
+        // Belt and suspenders: bridge already strips locked items, but a
+        // locked field must NEVER get a writable row even if it slips in.
+        lockedSkipped.push(item.field_id);
+        continue;
+      }
+      var conf = coerceConfidence(item.confidence);
+      var checked = !item.needs_manual_review && conf >= FILL_CONFIDENCE_THRESHOLD;
+      if (!checked) { unchecked++; }
+      rows.push({ item: item, snapField: sf, label: label, conf: conf,
+                  checked: checked });
+    }
+    var box = document.getElementById('bcf5-rows');
+    if (!box) { return; }
+    if (!rows.length) {
+      box.innerHTML = '<div class="bcf5-row">В плане нет изменяемых полей. ' +
+        (lockedSkipped.length ? 'Заблокированные пропущены: ' + escHtml(lockedSkipped.join(', ')) + '.' : '') +
+        '</div>';
+      overlayStatus('План получен, изменять нечего.', false);
+      return;
+    }
+    var html = '';
+    for (var r = 0; r < rows.length; r++) {
+      var row = rows[r];
+      var it = row.item;
+      var curRaw = row.snapField ? row.snapField.value : '(нет в снимке)';
+      var review = it.needs_manual_review
+        ? '<span class="bcf5-badge bcf5-review">ручная проверка</span>' : '';
+      var srcs = '';
+      var urls = Object.prototype.toString.call(it.source_url) === '[object Array]'
+        ? it.source_url : [];
+      for (var u = 0; u < urls.length; u++) {
+        var href = String(urls[u]);
+        if (/^https?:\/\//i.test(href)) {
+          srcs += '<a href="' + escHtml(href) + '" target="_blank" rel="noopener" ' +
+            'title="' + escHtml(href) + '">[' + (u + 1) + ']</a>';
+        }
+      }
+      html += '<div class="bcf5-row" data-fid="' + escHtml(it.field_id) + '">' +
+        '<label><input type="checkbox" class="bcf5-check"' +
+        (row.checked ? ' checked' : '') + '> ' +
+        '<span class="bcf5-lab">' + escHtml(row.label) + '</span></label>' +
+        '<span class="bcf5-fid">' + escHtml(it.field_id) + '</span>' +
+        '<span class="bcf5-badge">AI</span>' +
+        '<span class="bcf5-conf" title="уверенность предложения">' +
+        escHtml(String(row.conf)) + '</span>' + review +
+        '<div class="bcf5-cur"><span class="bcf5-cap">Текущее значение → </span>' +
+        '<span title="' + escHtml(fmtVal(curRaw)) + '">' +
+        escHtml(shortVal(curRaw, 220)) + '</span></div>' +
+        '<div class="bcf5-prop"><span class="bcf5-cap">Предложенное → </span>' +
+        '<span title="' + escHtml(fmtProposed(it, row.snapField)) + '">' +
+        escHtml(shortVal(fmtProposed(it, row.snapField), 400)) + '</span></div>' +
+        (srcs ? '<div class="bcf5-src">Источники: ' + srcs + '</div>' : '') +
+        (it.note ? '<div class="bcf5-note">' + escHtml(it.note) + '</div>' : '') +
+        '<div class="bcf5-apply"><span class="bcf5-stat"></span></div>' +
+        '</div>';
+    }
+    if (lockedSkipped.length) {
+      html += '<div class="bcf5-row"><span class="bcf5-badge bcf5-lock">замок &#128274;</span>' +
+        '<span class="bcf5-locknote">Пропущены как заблокированные (роботу не менять): ' +
+        escHtml(lockedSkipped.join(', ')) + '.</span></div>';
+    }
+    // Stash row context for the apply step (no globals on window).
+    box.innerHTML = html;
+    box.__bcf5rows = rows;
+    box.__bcf5card = reply.card_id;
+    box.__bcf5cat = reply.category || '';
+    var btn = document.getElementById('bcf5-apply');
+    if (btn) { btn.disabled = false; }
+    var extra = reply.stripped_locked && reply.stripped_locked.length
+      ? ' Мост дополнительно отбросил заблокированные: ' +
+        reply.stripped_locked.join(', ') + '.' : '';
+    overlayStatus('План: ' + rows.length + ' полей' +
+      (unchecked ? ' (' + unchecked + ' без галочки — низкая уверенность/ручная проверка)' : '') +
+      '.' + extra + ' Отметьте нужные и нажмите «Применить отмеченные».', false);
+    log('fill_plan rendered: ' + rows.length + ' writable rows, ' +
+      lockedSkipped.length + ' locked skipped, card_id=' + reply.card_id);
+  }
+
+  // ---- Per-type write routines ----
+
+  function fireDomEvent(el, name) {
+    try {
+      el.dispatchEvent(new Event(name, { bubbles: true }));
+      return;
+    } catch (e) { /* old engine fallback below */ }
+    try {
+      var ev = document.createEvent('Event');
+      ev.initEvent(name, true, true);
+      el.dispatchEvent(ev);
+    } catch (e2) { /* last resort: no event */ }
+  }
+
+  function setNativeValue(el, value) {
+    // Native value setter so Bitrix D7 widgets react, then input+change.
+    var proto = null;
+    try {
+      if (el.tagName === 'TEXTAREA' &&
+          window.HTMLTextAreaElement && HTMLTextAreaElement.prototype) {
+        proto = HTMLTextAreaElement.prototype;
+      } else if (window.HTMLInputElement && HTMLInputElement.prototype) {
+        proto = HTMLInputElement.prototype;
+      }
+      if (proto) {
+        var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && typeof desc.set === 'function') {
+          desc.set.call(el, value);
+        } else {
+          el.value = value;
+        }
+      } else {
+        el.value = value;
+      }
+    } catch (e) {
+      el.value = value;
+    }
+    fireDomEvent(el, 'input');
+    fireDomEvent(el, 'change');
+  }
+
+  function findFieldElements(fieldId) {
+    var out = [];
+    var list = null;
+    try {
+      list = document.querySelectorAll('[name="' + cssEscape(fieldId) + '"]');
+    } catch (e) {
+      return out;
+    }
+    for (var i = 0; i < list.length; i++) {
+      if (!isTemplateNode(list[i])) { out.push(list[i]); }
+    }
+    return out;
+  }
+
+  function pickControl(els) {
+    // Prefer a real editable control over hidden twins.
+    for (var i = 0; i < els.length; i++) {
+      var t = (els[i].tagName || '').toLowerCase();
+      if (t === 'select' || t === 'textarea') { return els[i]; }
+      if (t === 'input' && els[i].type !== 'hidden') { return els[i]; }
+    }
+    return els.length ? els[0] : null;
+  }
+
+  function matchOption(sel, wanted) {
+    // Match by option VALUE first, then by visible TEXT (trimmed,
+    // case-insensitive): the plan carries value codes, the page shows text.
+    var w = String(wanted);
+    var opts = sel.options;
+    var i;
+    for (i = 0; i < opts.length; i++) {
+      if (opts[i].value === w) { return opts[i]; }
+    }
+    var wl = w.trim().toLowerCase();
+    for (i = 0; i < opts.length; i++) {
+      if ((opts[i].text || '').trim().toLowerCase() === wl) { return opts[i]; }
+    }
+    return null;
+  }
+
+  function applySelect(el, value) {
+    var vals = asArray(value);
+    if (el.multiple) {
+      var wanted = [];
+      for (var i = 0; i < vals.length; i++) {
+        var opt = matchOption(el, vals[i]);
+        if (!opt) {
+          return { status: 'fail',
+                   message: 'значение «' + vals[i] + '» нет в списке опций' };
+        }
+        wanted.push(opt);
+      }
+      for (var j = 0; j < el.options.length; j++) {
+        el.options[j].selected = wanted.indexOf(el.options[j]) !== -1;
+      }
+    } else {
+      if (!vals.length) {
+        return { status: 'fail', message: 'пустое значение для списка' };
+      }
+      var single = matchOption(el, vals[0]);
+      if (!single) {
+        return { status: 'fail',
+                 message: 'значение «' + vals[0] + '» нет в списке опций' };
+      }
+      el.value = single.value;
+      // Some Bitrix builds need the selected flag spelled out.
+      try { single.selected = true; } catch (e) {}
+    }
+    fireDomEvent(el, 'input');
+    fireDomEvent(el, 'change');
+    return { status: 'ok', message: 'применено ✓' };
+  }
+
+  function applyCheckable(els, value) {
+    var vals = asArray(value).map(function (v) { return String(v); });
+    var boxes = [];
+    for (var i = 0; i < els.length; i++) {
+      if ((els[i].tagName || '').toLowerCase() === 'input' &&
+          (els[i].type === 'checkbox' || els[i].type === 'radio')) {
+        boxes.push(els[i]);
+      }
+    }
+    if (!boxes.length) {
+      return { status: 'fail', message: 'флажок не найден' };
+    }
+    if (boxes.length === 1 && boxes[0].type === 'checkbox' && !vals.length) {
+      return { status: 'fail', message: 'пустое значение для флажка' };
+    }
+    for (var b = 0; b < boxes.length; b++) {
+      var box = boxes[b];
+      var want;
+      if (box.type === 'radio') {
+        want = vals.indexOf(box.value) !== -1;
+        if (want && !box.checked) {
+          try { box.click(); } catch (e) { box.checked = true; }
+        }
+      } else if (boxes.length === 1 && vals.length === 1 &&
+                 (vals[0] === 'true' || vals[0] === 'false' ||
+                  vals[0] === 'Y' || vals[0] === 'N' ||
+                  vals[0] === '1' || vals[0] === '0')) {
+        want = (vals[0] === 'true' || vals[0] === 'Y' || vals[0] === '1');
+        if (box.checked !== want) {
+          try { box.click(); } catch (e) { box.checked = want; }
+        }
+      } else {
+        want = vals.indexOf(box.value) !== -1;
+        if (box.checked !== want) {
+          try { box.click(); } catch (e) { box.checked = want; }
+        }
+      }
+    }
+    return { status: 'ok', message: 'применено ✓' };
+  }
+
+  function applyTextControl(el, value) {
+    if (Object.prototype.toString.call(value) === '[object Array]') {
+      if (!value.length) {
+        return { status: 'fail', message: 'пустое значение' };
+      }
+      value = value[0];
+    }
+    var wanted = String(value === null || value === undefined ? '' : value);
+    if (!wanted) {
+      return { status: 'fail', message: 'пустое значение' };
+    }
+    setNativeValue(el, wanted);
+    if (el.value !== wanted) {
+      return { status: 'fail',
+               message: 'поле не приняло значение (виджет проигнорировал запись)' };
+    }
+    return { status: 'ok', message: 'применено ✓' };
+  }
+
+  // ---- BXHtmlEditor path (DETAIL_TEXT and friends) ----
+
+  function editorFor(fieldId) {
+    try {
+      if (window.BXHtmlEditor &&
+          typeof window.BXHtmlEditor.Get === 'function') {
+        return window.BXHtmlEditor.Get(fieldId) || null;
+      }
+    } catch (e) { /* no editor API */ }
+    return null;
+  }
+
+  function isEditorOwned(fieldId) {
+    // The editor owns the field only while it hides the real textarea
+    // (visual mode). In plain-text mode the textarea is visible and the
+    // native setter is the correct path.
+    var ta = null;
+    try { ta = document.getElementById('bxed_' + fieldId); } catch (e) {}
+    if (!ta || !editorFor(fieldId)) { return false; }
+    try {
+      if (ta.style && ta.style.display === 'none') { return true; }
+    } catch (e) {}
+    try {
+      var box = document.getElementById('bx-html-editor-' + fieldId);
+      if (box && box.style.display !== 'none' && box.offsetParent !== null) {
+        return true;
+      }
+    } catch (e2) {}
+    return false;
+  }
+
+  function stripTags(html) {
+    try {
+      var d = document.createElement('div');
+      d.innerHTML = String(html);
+      return (d.textContent || '').replace(/\s+/g, ' ').trim();
+    } catch (e) {
+      return String(html).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+  }
+
+  function applyRichText(fieldId, value, done) {
+    var html = String(value === null || value === undefined ? '' : value);
+    if (!html.trim()) {
+      done({ status: 'fail', message: 'пустое значение' });
+      return;
+    }
+    if (!isEditorOwned(fieldId)) {
+      // Plain-text mode (or editor absent): native setter on the textarea.
+      var els = findFieldElements(fieldId);
+      var ta = null;
+      for (var i = 0; i < els.length; i++) {
+        if ((els[i].tagName || '').toLowerCase() === 'textarea') { ta = els[i]; break; }
+      }
+      if (ta) {
+        done(applyTextControl(ta, html));
+      } else {
+        done({ status: 'needs_manual',
+               message: 'поле-редактор не найдено — заполните вручную' });
+      }
+      return;
+    }
+    // Visual mode: editor-only path. The hidden textarea is NEVER touched
+    // directly — a half-write there would be lost on save. If the editor
+    // cannot take the value, the field goes to needs_manual.
+    var ed = editorFor(fieldId);
+    if (!ed) {
+      done({ status: 'needs_manual',
+             message: 'редактор недоступен — заполните вручную (частичная запись не выполнялась)' });
+      return;
+    }
+    function verify() {
+      var chunk = stripTags(html).slice(0, 60);
+      try {
+        if (ed.GetContent && chunk) {
+          var got = stripTags(ed.GetContent());
+          if (got.indexOf(chunk.slice(0, 40)) !== -1) {
+            return { status: 'ok', message: 'применено ✓ (проверено чтением)' };
+          }
+        }
+      } catch (e) { /* readback best-effort */ }
+      return { status: 'ok', message: 'применено (проверьте визуально в редакторе)' };
+    }
+    function setNow() {
+      try {
+        ed.SetContent(html, true);
+      } catch (e) {
+        done({ status: 'needs_manual',
+               message: 'редактор отклонил запись (' + e + ') — заполните вручную' });
+        return;
+      }
+      done(verify());
+    }
+    var inited = false;
+    try { inited = !!(ed.sandbox && ed.sandbox.inited); } catch (e) {}
+    if (inited) {
+      setNow();
+      return;
+    }
+    // Editor frame not ready yet: wait for its init event, bounded.
+    var finished = false;
+    var timer = setTimeout(function () {
+      if (!finished) {
+        finished = true;
+        done({ status: 'needs_manual',
+               message: 'редактор не инициализировался — заполните вручную' });
+      }
+    }, FILL_EDITOR_WAIT_MS);
+    function onReady() {
+      if (finished) { return; }
+      finished = true;
+      clearTimeout(timer);
+      setNow();
+    }
+    try {
+      if (window.BX && typeof window.BX.addCustomEvent === 'function') {
+        window.BX.addCustomEvent(ed, 'OnCreateIframeAfter', onReady);
+        try {
+          if (ed.sandbox && ed.sandbox.inited) { onReady(); }
+        } catch (e) {}
+      } else {
+        clearTimeout(timer);
+        finished = true;
+        done({ status: 'needs_manual',
+               message: 'нет шины событий BX — заполните вручную' });
+      }
+    } catch (e) {
+      clearTimeout(timer);
+      finished = true;
+      done({ status: 'needs_manual',
+             message: 'редактор недоступен (' + e + ') — заполните вручную' });
+    }
+  }
+
+  // Custom-dropdown fallback: class-agnostic, row-scoped, never touches
+  // save-like controls. Fires only when no [name=] control exists at all
+  // (on this site selects are native <select>, so this is a safety net).
+  var SAVE_LIKE_RE = /сохран|примен|удалить|delete|save|apply/i;
+
+  function visibleNewTexts(beforeSet) {
+    var found = [];
+    var els = document.querySelectorAll('a, li, div, span, button');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      try {
+        if (!el.offsetParent) { continue; }
+        var t = (el.textContent || '').trim();
+        if (!t || t.length > 120 || beforeSet[t]) { continue; }
+        // Leaf-ish nodes only: skip containers duplicating child text.
+        if (el.children.length > 2) { continue; }
+        found.push({ el: el, text: t });
+      } catch (e) { /* skip exotic nodes */ }
+    }
+    return found;
+  }
+
+  function tryCustomDropdown(fieldId, snapField, value, done) {
+    var wanted = asArray(value).map(function (v) { return String(v); });
+    if (!wanted.length) {
+      done({ status: 'fail', message: 'пустое значение' });
+      return;
+    }
+    // Resolve value codes to visible option text via the snapshot.
+    var texts = [];
+    for (var i = 0; i < wanted.length; i++) {
+      var t = optionTextFor(snapField, wanted[i]);
+      texts.push(t !== null ? t.replace(/\s*\(код .*\)$/, '') : wanted[i]);
+    }
+    var scope = document;
+    try {
+      if (snapField && snapField.selector) {
+        var anchor = document.querySelector(snapField.selector);
+        if (anchor) { scope = fieldRow(anchor) || document; }
+      }
+    } catch (e) { /* stay document-scoped */ }
+    var openers = scope.querySelectorAll(
+      'input[type="button"], button, a, [role="button"], [tabindex]');
+    var before = {};
+    var all = visibleNewTexts({});
+    for (var a = 0; a < all.length; a++) { before[all[a].text] = true; }
+    var opened = false;
+    for (var o = 0; o < openers.length; o++) {
+      var op = openers[o];
+      try {
+        if (!op.offsetParent) { continue; }
+        var cap = ((op.value || '') + ' ' + (op.textContent || '')).trim();
+        if (SAVE_LIKE_RE.test(cap)) { continue; } // never touch save-like
+        op.click();
+        opened = true;
+        break;
+      } catch (e) { /* try next opener */ }
+    }
+    if (!opened) {
+      done({ status: 'needs_manual',
+             message: 'элемент не найден в форме — заполните вручную' });
+      return;
+    }
+    setTimeout(function () {
+      var cands = visibleNewTexts(before);
+      for (var c = 0; c < cands.length; c++) {
+        if (texts.indexOf(cands[c].text) !== -1) {
+          try {
+            cands[c].el.click();
+            done({ status: 'ok',
+                   message: 'применено кликом (проверьте визуально)' });
+          } catch (e) {
+            done({ status: 'needs_manual',
+                   message: 'клик не удался — заполните вручную' });
+          }
+          return;
+        }
+      }
+      done({ status: 'needs_manual',
+             message: 'вариант «' + texts[0] + '» не найден в списке — заполните вручную' });
+    }, FILL_DROPDOWN_WAIT_MS);
+  }
+
+  function applyOneField(row, done) {
+    var item = row.item;
+    var fieldId = item.field_id;
+    // Final lock gate: never write a locked field, whatever the plan says.
+    if (isLocked(fieldId, row.label)) {
+      done({ status: 'needs_manual',
+             message: 'заблокировано (роботу не менять) — пропущено' });
+      return;
+    }
+    if (row.snapField && row.snapField.type === 'file') {
+      done({ status: 'needs_manual',
+             message: 'поле-файл: загрузка из плана не поддерживается' });
+      return;
+    }
+    if (isRichTextId(fieldId)) {
+      applyRichText(fieldId, item.value, done);
+      return;
+    }
+    var els = findFieldElements(fieldId);
+    if (!els.length) {
+      tryCustomDropdown(fieldId, row.snapField, item.value, done);
+      return;
+    }
+    var el = pickControl(els);
+    var tag = (el.tagName || '').toLowerCase();
+    if (tag === 'select') {
+      done(applySelect(el, item.value));
+      return;
+    }
+    if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
+      done(applyCheckable(els, item.value));
+      return;
+    }
+    if (tag === 'input' && el.type === 'file') {
+      done({ status: 'needs_manual',
+             message: 'поле-файл: загрузка из плана не поддерживается' });
+      return;
+    }
+    done(applyTextControl(el, item.value));
+  }
+
+  function markLiveField(fieldId, ok) {
+    // Clear marker on the live form control itself (helps dry-run review).
+    try {
+      var els = findFieldElements(fieldId);
+      for (var i = 0; i < els.length; i++) {
+        if (!els[i].offsetParent) { continue; }
+        els[i].style.outline = ok ? '2px solid #4caf50' : '2px solid #c00';
+        els[i].style.outlineOffset = '1px';
+      }
+    } catch (e) { /* marker is nice-to-have */ }
+  }
+
+  function applyChecked() {
+    var box = document.getElementById('bcf5-rows');
+    if (!box || !box.__bcf5rows) { return; }
+    var rows = box.__bcf5rows;
+    var checks = box.querySelectorAll('.bcf5-check');
+    var queue = [];
+    for (var i = 0; i < rows.length && i < checks.length; i++) {
+      if (checks[i].checked && !rows[i].done) { queue.push(i); }
+    }
+    if (!queue.length) {
+      overlayStatus('Ничего не отмечено (или всё уже применено).', true);
+      return;
+    }
+    var btn = document.getElementById('bcf5-apply');
+    if (btn) { btn.disabled = true; }
+    overlayStatus('Применение: 0/' + queue.length + '…', false);
+    var pos = 0;
+    function next() {
+      if (pos >= queue.length) {
+        if (btn) { btn.disabled = false; }
+        overlayStatus('Готово: применено ' + pos + ' полей. ' +
+          'Проверьте значения в форме, затем либо уйдите БЕЗ сохранения ' +
+          '(черновой прогон), либо сохраните сами.', false);
+        showReportSection();
+        return;
+      }
+      var idx = queue[pos];
+      var row = rows[idx];
+      applyOneField(row, function (res) {
+        row.done = true;
+        row.result = res;
+        var rowEl = box.querySelector('[data-fid="' + cssEscape(row.item.field_id) + '"]');
+        if (rowEl) {
+          var stat = rowEl.querySelector('.bcf5-stat');
+          if (stat) {
+            stat.textContent = res.message;
+            stat.className = 'bcf5-stat ' +
+              (res.status === 'ok' ? 'ok'
+                : res.status === 'needs_manual' ? 'manual' : 'fail');
+          }
+          rowEl.className += res.status === 'ok' ? ' applied-ok' : ' applied-fail';
+          var chk = rowEl.querySelector('.bcf5-check');
+          if (chk) { chk.disabled = true; }
+        }
+        if (res.status === 'ok') {
+          unsavedApplied = true;
+          markLiveField(row.item.field_id, true);
+        } else {
+          markLiveField(row.item.field_id, false);
+        }
+        pos++;
+        overlayStatus('Применение: ' + pos + '/' + queue.length + '…', false);
+        log('apply ' + row.item.field_id + ': ' + res.status + ' — ' + res.message);
+        next();
+      });
+    }
+    next();
+  }
+
+  // ---- Correction loop (apply_result) ----
+
+  function showReportSection() {
+    var box = document.getElementById('bcf5-rows');
+    var rep = document.getElementById('bcf5-report');
+    if (!box || !box.__bcf5rows || !rep) { return; }
+    var rows = box.__bcf5rows.filter(function (r) {
+      return r.done && r.result && r.result.status === 'ok';
+    });
+    if (!rows.length) {
+      rep.style.display = '';
+      rep.innerHTML = '<b>Отчёт о корректировках:</b> нет успешно применённых полей — отправлять нечего.';
+      return;
+    }
+    var html = '<b>Отчёт о корректировках</b> <span style="color:#555">(необязательно; ' +
+      'помогает роботу учиться на правках)</span>';
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      html += '<div class="bcf5-rep-row" data-fid="' + escHtml(r.item.field_id) + '">' +
+        '<span title="' + escHtml(r.item.field_id) + '">' + escHtml(r.label) + '</span>: ' +
+        '<span style="color:#0b5d1e">' + escHtml(shortVal(fmtProposed(r.item, r.snapField), 120)) + '</span><br>' +
+        '<label><input type="checkbox" class="bcf5-reject"> отклонить</label>' +
+        '<input type="text" class="bcf5-fix" placeholder="исправленное значение (если правили вручную)">' +
+        '</div>';
+    }
+    html += '<div style="margin-top:8px"><input type="button" id="bcf5-send-rep" ' +
+      'value="Отправить отчёт о корректировках"> <span id="bcf5-rep-stat"></span></div>';
+    rep.style.display = '';
+    rep.innerHTML = html;
+    document.getElementById('bcf5-send-rep').onclick = function () {
+      sendApplyReport();
+    };
+  }
+
+  function sendApplyReport() {
+    var box = document.getElementById('bcf5-rows');
+    var rep = document.getElementById('bcf5-report');
+    if (!box || !rep) { return; }
+    var cardId = box.__bcf5card || queryParam('ID') || '';
+    var category = box.__bcf5cat || '';
+    var approved = [];
+    var rejected = [];
+    var corrections = [];
+    var repRows = rep.querySelectorAll('.bcf5-rep-row');
+    // Map field_id -> proposed value for the corrections payload.
+    var proposedById = {};
+    for (var i = 0; i < box.__bcf5rows.length; i++) {
+      var rr = box.__bcf5rows[i];
+      proposedById[rr.item.field_id] = rr.item.value;
+    }
+    for (var k = 0; k < repRows.length; k++) {
+      var fid = repRows[k].getAttribute('data-fid');
+      var rej = repRows[k].querySelector('.bcf5-reject');
+      var fix = repRows[k].querySelector('.bcf5-fix');
+      var final = fix ? fix.value.trim() : '';
+      if (final) {
+        corrections.push({ field_id: fid,
+                           proposed: proposedById[fid] === undefined
+                             ? null : proposedById[fid],
+                           final: final });
+      } else if (rej && rej.checked) {
+        rejected.push(fid);
+      } else {
+        approved.push(fid);
+      }
+    }
+    var stat = document.getElementById('bcf5-rep-stat');
+    function say(t) { if (stat) { stat.textContent = t; } }
+    say('Отправка…');
+    bridgeRequest({ type: 'apply_result', token: bridgeToken(),
+                    payload: { card_id: String(cardId), category: String(category),
+                               approved: approved, rejected: rejected,
+                               user_corrections: corrections } },
+      function (err, reply) {
+        if (err) {
+          warn('apply_result failed:', err);
+          say('Ошибка: ' + err.message);
+          toast('apply_result failed: ' + err.message, true);
+          return;
+        }
+        if (reply && reply.type === 'apply_result_ack') {
+          say('Записано событий: ' + reply.written + ' (' + reply.path + '). Спасибо!');
+          log('apply_result ack: written=' + reply.written + ' path=' + reply.path);
+          toast('Отчёт отправлен: ' + reply.written + ' событий.', false);
+        } else if (reply && reply.type === 'error') {
+          say('Мост отказал: ' + reply.code);
+          toast('apply_result rejected: ' + reply.code, true);
+        } else {
+          say('Неожиданный ответ (см. консоль).');
+          warn('apply_result: unexpected reply:', reply);
+        }
+      });
+  }
+
+  // Partial-apply / unsaved-changes warning: if the tab dies mid-apply or
+  // the owner navigates away with applied-but-unsaved values, the browser
+  // asks for confirmation. (The dry-run checklist tells the owner to
+  // expect this prompt and confirm leaving without saving.)
+  try {
+    window.addEventListener('beforeunload', function (e) {
+      if (!unsavedApplied) { return; }
+      e.preventDefault();
+      e.returnValue = 'В форму внесены применённые значения, но карточка не сохранена. Уйти без сохранения?';
+    });
+  } catch (e) { /* warning is nice-to-have */ }
+
+  function ensureLauncher() {
+    try {
+      if (document.getElementById('bcf5-launch')) { return; }
+      var b = document.createElement('input');
+      b.id = 'bcf5-launch';
+      b.type = 'button';
+      b.value = 'Заполнить по плану';
+      b.title = 'Запросить fill_plan у моста и показать дифф-превью (Stage 5)';
+      b.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483645;' +
+        'padding:8px 16px;font:13px Tahoma,sans-serif;cursor:pointer;' +
+        'background:#fff;border:2px solid #1a73e8;border-radius:6px;color:#1a73e8;' +
+        'box-shadow:0 2px 10px rgba(0,0,0,.3);';
+      b.onclick = function () { requestFillPlan(); };
+      document.body.appendChild(b);
+    } catch (e) { /* launcher is nice-to-have; menu command remains */ }
+  }
+
   function main() {
     registerMenuCommand();
     var access = checkAccess();
     if (!access.ok) { return; }
+    ensureLauncher();
     if (access.mode === 'test') {
       log('test mode (local file): allowlist check bypassed.');
     }

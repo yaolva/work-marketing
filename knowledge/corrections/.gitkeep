@@ -1,0 +1,3 @@
+Apply feedback lands here as <category>.jsonl (one JSON object per line:
+timestamp, card_id, field_id, event, proposed, final). Created at runtime
+by the bridge; committed so Stage 6 can learn from it.
