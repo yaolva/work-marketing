@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.2.0
+// @version      1.2.2
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -19,6 +19,15 @@
 // On file:// pages the runtime allowlist check is bypassed with a
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
+
+// v1.2.1 changelog: element-link/reference widgets (e.g. Brand) route to a
+// dedicated applyElementLink writer — never the plain-text path; text-only
+// proposals for such widgets go to manual review instead of saving as "0".
+// v1.2.2 changelog: real E-link layout is a named TEXT input holding the
+// numeric id + a sibling <span id="sp_..."> with the display name (no
+// hidden carrier — see saved AS-1050 DOM). Snapshot captures the span text
+// as display_value (brand dictionary harvest); the writer also covers this
+// layout (id into the text input, span update best-effort).
 
 (function () {
   'use strict';
@@ -366,7 +375,14 @@
       } else {
         entry.type = 'text';
         entry.value = el.value;
-        if (hasSearchPopup(el)) { entry.note = 'linked/search (popup "..." button sibling)'; }
+        if (hasSearchPopup(el)) {
+          entry.note = 'linked/search (popup "..." button sibling)';
+          // The input holds ONLY the linked element id; the human-readable
+          // name lives in the sibling <span id="sp_..."> — harvest it
+          // alongside so the bridge can learn name -> id pairs.
+          var linkName = elementLinkDisplayText(el);
+          if (linkName) { entry.display_value = linkName; }
+        }
       }
       fields.push(entry);
     }
@@ -1104,6 +1120,290 @@
     return { status: 'ok', message: 'применено ✓' };
   }
 
+  // ---- Element-link / reference widgets (e.g. Бренд, PROP[32]) ----
+  // Two layouts exist. (a) Hidden id-carrier + visible display input
+  // sharing the SAME PROP name: Bitrix reads ONLY the hidden input on
+  // save. (b) The real E-link layout (see saved AS-1050 DOM): a visible
+  // TEXT input named PROP[n][...] holding the numeric element id, a "..."
+  // picker button, and a sibling <span id="sp_..."> showing the display
+  // name — no hidden carrier at all. On both layouts writing the brand
+  // TEXT into the id input looks applied but saves back as "0" — so such
+  // widgets must NEVER go through applyTextControl. Detection runs BEFORE
+  // the text fallback in applyOneField. The writer re-detects the parts
+  // live in the DOM; the snapshot marks these fields with the
+  // 'linked/search' note (plus display_value since v1.2.2).
+  var ELEMENT_LINK_PROP_RE = /^PROP\[\d+\]/;
+  var NUMERIC_ID_RE = /^\d+$/;
+  var LINKED_SEARCH_NOTE = 'linked/search';
+
+  function elementLinkNameSpan(fieldId, anchor) {
+    // Sibling <span id="sp_..."> showing the linked element's display
+    // name. Prefer the span paired with this input (id suffix matches the
+    // input key: PROP[32][267582:32] <-> sp_<table>_267582:32), else the
+    // first sp_ span in the nearest scope. Scopes go nearest-first (same
+    // table cell, then the whole field row), so multi-value widgets don't
+    // cross-match.
+    var key = '';
+    var m = /\[([^\]]*)\]\s*$/.exec(String(fieldId || ''));
+    if (m) { key = m[1]; }
+    var scopes = [];
+    try {
+      if (anchor && anchor.parentElement) { scopes.push(anchor.parentElement); }
+      if (anchor) {
+        var row = fieldRow(anchor);
+        if (row) { scopes.push(row); }
+      }
+    } catch (e) { /* scopes stays as-is */ }
+    var fallback = null;
+    for (var s = 0; s < scopes.length; s++) {
+      var spans = null;
+      try { spans = scopes[s].querySelectorAll('span[id^="sp_"]'); }
+      catch (e2) { continue; }
+      for (var i = 0; i < spans.length; i++) {
+        if (isTemplateNode(spans[i])) { continue; }
+        if (key && spans[i].id &&
+            spans[i].id.slice(-(key.length + 1)) === '_' + key) {
+          return spans[i];
+        }
+        if (!fallback) { fallback = spans[i]; }
+      }
+      if (fallback) { break; } // nearest scope wins
+    }
+    return fallback;
+  }
+
+  function elementLinkDisplayText(el) {
+    var span = elementLinkNameSpan(el.getAttribute('name') || '', el);
+    if (!span) { return ''; }
+    try {
+      return (span.textContent || '').replace(/\s+/g, ' ').trim();
+    } catch (e) { return ''; }
+  }
+
+  function findElementLinkParts(fieldId, els) {
+    var hidden = null;
+    var display = null;
+    var i;
+    for (i = 0; i < els.length; i++) {
+      var el = els[i];
+      if ((el.tagName || '').toLowerCase() !== 'input') { continue; }
+      var type = String(el.type || 'text').toLowerCase();
+      if (type === 'hidden') {
+        if (!hidden && el.getAttribute('name') === fieldId) { hidden = el; }
+      } else if (type === 'checkbox' || type === 'radio' || type === 'file' ||
+                 type === 'button' || type === 'submit' || type === 'reset' ||
+                 type === 'image') {
+        continue; // owned by the checkable/file paths, never a display
+      } else if (!display) {
+        display = el;
+      }
+    }
+    if (!hidden) {
+      // Hidden carrier under the exact plan name (same-name pair).
+      try {
+        var h = document.querySelector(
+          'input[type="hidden"][name="' + cssEscape(fieldId) + '"]');
+        if (h && !isTemplateNode(h)) { hidden = h; }
+      } catch (e) { /* no hidden carrier */ }
+    }
+    if (hidden && !display) {
+      // Display may carry no usable name: look next to the carrier, in the
+      // same field row. Prefer a locked/readonly text input, then any text.
+      try {
+        var scope = fieldRow(hidden);
+        if (scope) {
+          var cands = scope.querySelectorAll(
+            'input[type="text"], input[type="search"], input:not([type])');
+          for (i = 0; i < cands.length; i++) {
+            if (isTemplateNode(cands[i])) { continue; }
+            if (cands[i].readOnly || cands[i].disabled) {
+              display = cands[i];
+              break;
+            }
+          }
+          if (!display) {
+            for (i = 0; i < cands.length; i++) {
+              if (!isTemplateNode(cands[i])) { display = cands[i]; break; }
+            }
+          }
+        }
+      } catch (e2) { /* display stays null */ }
+    }
+    var parts = { hidden: hidden, display: display, span: null };
+    // Layout (b): no hidden carrier — the display NAME lives in the
+    // sibling <span id="sp_...">; resolve it for snapshot + apply.
+    if (!hidden) {
+      try {
+        parts.span = elementLinkNameSpan(fieldId, display || hidden);
+      } catch (e3) { /* span stays null */ }
+    }
+    return parts;
+  }
+
+  function isElementLinkWidget(fieldId, els, parts, snapField) {
+    if (!ELEMENT_LINK_PROP_RE.test(String(fieldId || ''))) { return false; }
+    if (parts && parts.hidden && parts.display &&
+        parts.hidden !== parts.display) {
+      return true; // layout (a): hidden id-carrier + display input
+    }
+    // Layout (b): named text input holds the numeric id, sibling span the
+    // name. Gate on the snapshot's linked/search marker so plain PROP
+    // text fields never route here. Checkbox/radio N-twins sharing the
+    // name belong to applyCheckable, never here.
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if ((el.tagName || '').toLowerCase() === 'input' &&
+          (el.type === 'checkbox' || el.type === 'radio')) { return false; }
+    }
+    if (snapField && typeof snapField.note === 'string' &&
+        snapField.note.indexOf(LINKED_SEARCH_NOTE) !== -1) {
+      for (var j = 0; j < els.length; j++) {
+        var tag = ((els[j].tagName || '').toLowerCase());
+        if (tag !== 'input') { continue; }
+        var t = String(els[j].type || 'text').toLowerCase();
+        if (t === 'text' || t === 'search' || t === '') { return true; }
+      }
+    }
+    return false;
+  }
+
+  function elementLinkCarrier(parts) {
+    // The input Bitrix reads on save: the hidden carrier on layout (a),
+    // the named text input itself on layout (b).
+    if (parts && parts.hidden) { return parts.hidden; }
+    var d = parts ? parts.display : null;
+    if (d && (d.tagName || '').toLowerCase() === 'input') {
+      var t = String(d.type || 'text').toLowerCase();
+      if (t === 'text' || t === 'search' || t === '') { return d; }
+    }
+    return null;
+  }
+
+  function elementLinkIdFor(item, snapField) {
+    // Resolve the linked element id from the plan item. Sources, in order:
+    // explicit id keys (value_id / valueId / element_id), a purely numeric
+    // item.value (the select mechanism: value carries the option code), or
+    // an options entry whose value is numeric and whose code/text matches
+    // the proposed value (plan-item options first, snapshot options next).
+    function asId(raw) {
+      var s = String(raw === null || raw === undefined ? '' : raw).trim();
+      if (NUMERIC_ID_RE.test(s) && s !== '0') { return s; }
+      return null;
+    }
+    var i, id;
+    if (item) {
+      var keys = ['value_id', 'valueId', 'element_id', 'elementId'];
+      for (i = 0; i < keys.length; i++) {
+        if (item[keys[i]] !== undefined && item[keys[i]] !== null) {
+          id = asId(item[keys[i]]);
+          if (id) { return id; }
+        }
+      }
+    }
+    var vals = asArray(item ? item.value : null).map(function (v) {
+      return String(v === null || v === undefined ? '' : v);
+    });
+    for (i = 0; i < vals.length; i++) {
+      id = asId(vals[i]);
+      if (id) { return id; }
+    }
+    var optLists = [];
+    if (item && item.options) { optLists.push(item.options); }
+    if (snapField && snapField.options) { optLists.push(snapField.options); }
+    for (i = 0; i < vals.length; i++) {
+      var want = vals[i].trim().toLowerCase();
+      if (!want) { continue; }
+      for (var l = 0; l < optLists.length; l++) {
+        var list = optLists[l];
+        if (Object.prototype.toString.call(list) !== '[object Array]') {
+          continue;
+        }
+        for (var o = 0; o < list.length; o++) {
+          var entry = list[o];
+          if (!entry) { continue; }
+          var code = entry.value !== undefined
+            ? String(entry.value).trim() : '';
+          if (!NUMERIC_ID_RE.test(code) || code === '0') { continue; }
+          var text = (entry.text !== undefined ? String(entry.text) : '')
+            .trim().toLowerCase();
+          if (code === want || (text && text === want)) { return code; }
+        }
+      }
+    }
+    return null;
+  }
+
+  function nativeInputValue(el) {
+    // Read back through the native getter (the attribute may lie on widgets).
+    try {
+      if (window.HTMLInputElement && HTMLInputElement.prototype) {
+        var desc = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype, 'value');
+        if (desc && typeof desc.get === 'function') {
+          return desc.get.call(el);
+        }
+      }
+    } catch (e) { /* fall through to the plain read */ }
+    return el.value;
+  }
+
+  function applyElementLink(fieldId, parts, item, snapField) {
+    var vals = asArray(item ? item.value : null);
+    var wantedText = vals.length ? String(vals[0]) : '';
+    var id = elementLinkIdFor(item, snapField);
+    if (!id) {
+      // Text-only proposal (e.g. brand "RUKO" with no element id):
+      // write NOTHING, manual review.
+      return { status: 'manual',
+               message: 'справочник — заполните вручную (значение: ' +
+                 fmtVal(wantedText) + ')' };
+    }
+    if (!parts.hidden) {
+      // No hidden carrier: layout (b) writes the id into the named text
+      // input itself (see elementLinkCarrier); without any carrier there
+      // is nothing safe to write.
+      if (!elementLinkCarrier(parts)) {
+        return { status: 'manual',
+                 message: 'справочник — заполните вручную' };
+      }
+    }
+    var carrier = elementLinkCarrier(parts);
+    setNativeValue(carrier, id);
+    // Display text: best effort only, never affects the verdict.
+    var label = wantedText;
+    var opts = (item && item.options) || (snapField && snapField.options);
+    if (Object.prototype.toString.call(opts) === '[object Array]') {
+      for (var o = 0; o < opts.length; o++) {
+        if (opts[o] && String(opts[o].value) === String(id) &&
+            opts[o].text) {
+          label = String(opts[o].text);
+          break;
+        }
+      }
+    }
+    try {
+      // Layout (a): label goes into the display input. Never touch the
+      // carrier itself here — on layout (b) display IS the carrier and
+      // already holds the id.
+      if (parts.display && parts.display !== carrier && label) {
+        parts.display.value = label;
+        fireDomEvent(parts.display, 'input');
+        fireDomEvent(parts.display, 'change');
+      }
+      // Layout (b): the name shows in the sibling span, not an input.
+      if (parts.span && label) {
+        parts.span.textContent = label;
+      }
+    } catch (e) { /* display update is non-fatal */ }
+    var got = null;
+    try { got = nativeInputValue(carrier); } catch (e2) { got = null; }
+    if (String(got) === String(id)) {
+      return { status: 'ok', message: 'применено ✓' };
+    }
+    return { status: 'manual',
+             message: 'справочник — заполните вручную' };
+  }
+
   // ---- BXHtmlEditor path (DETAIL_TEXT and friends) ----
 
   function editorFor(fieldId) {
@@ -1344,6 +1644,14 @@
       tryCustomDropdown(fieldId, row.snapField, item.value, done);
       return;
     }
+    var linkParts = findElementLinkParts(fieldId, els);
+    if (isElementLinkWidget(fieldId, els, linkParts, row.snapField)) {
+      // Reference widget (hidden id-carrier + display input, or named
+      // text id-input + sibling name span): never the plain-text path
+      // (it saves back as "0").
+      done(applyElementLink(fieldId, linkParts, item, row.snapField));
+      return;
+    }
     var el = pickControl(els);
     var tag = (el.tagName || '').toLowerCase();
     if (tag === 'select') {
@@ -1412,7 +1720,8 @@
             stat.textContent = res.message;
             stat.className = 'bcf5-stat ' +
               (res.status === 'ok' ? 'ok'
-                : res.status === 'needs_manual' ? 'manual' : 'fail');
+                : (res.status === 'needs_manual' || res.status === 'manual')
+                  ? 'manual' : 'fail');
           }
           rowEl.className += res.status === 'ok' ? ' applied-ok' : ' applied-fail';
           var chk = rowEl.querySelector('.bcf5-check');

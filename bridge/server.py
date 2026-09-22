@@ -85,6 +85,13 @@ except ImportError:  # allow running from repo root as `python bridge/..`
     _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from validator import is_locked
 
+try:
+    from brand_dict import BRAND_DICT_FILENAME, harvest_payload
+except ImportError:  # same fallback as above
+    import sys as _sys2
+    _sys2.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from brand_dict import BRAND_DICT_FILENAME, harvest_payload
+
 DEFAULT_PORT = 8765
 DEFAULT_SEND_TIMEOUT = 10.0
 DEFAULT_MAX_MESSAGE_BYTES = 2000000
@@ -524,6 +531,22 @@ async def handle_connection(websocket, config):
     request_id = compute_request_id(payload)
     relay_path = write_relay_file(config.relay_dir, request_id, payload,
                                   received_at)
+    # Brand harvest (best-effort, never breaks the echo): learn
+    # owner-entered brand name -> element id pairs from accepted
+    # snapshots into knowledge/corrections/brand_dict.json.
+    try:
+        harvest_report = harvest_payload(
+            payload, os.path.join(config.corrections_dir,
+                                  BRAND_DICT_FILENAME))
+    except Exception as exc:  # fail-open relay: harvest must not break echo
+        harvest_report = {"added": 0, "updated": 0, "pairs": []}
+        print("brand harvest skipped request_id=%s %r"
+              % (request_id, exc), flush=True)
+    if harvest_report.get("added") or harvest_report.get("updated"):
+        print("brand harvest request_id=%s added=%d updated=%d pairs=%s"
+              % (request_id, harvest_report["added"],
+                 harvest_report["updated"], harvest_report["pairs"]),
+              flush=True)
     reply = {"type": "echo", "received_at": received_at,
              "request_id": request_id, "payload": payload}
     try:

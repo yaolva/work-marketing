@@ -44,6 +44,14 @@ except ImportError:  # allow `python3 bridge/host_executor.py` from repo root
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from validator import validate_fill_plan
 
+try:
+    from brand_dict import (BRAND_DICT_FILENAME, attach_brand_ids,
+                            load_brand_dict)
+except ImportError:  # same fallback as above
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from brand_dict import (BRAND_DICT_FILENAME, attach_brand_ids,
+                            load_brand_dict)
+
 # ---- Configurable values: env var or named constant, never hardcoded ----
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -55,6 +63,13 @@ RESULT_DIR = os.environ.get("PIPELINE_RESULT_DIR",
                             os.path.join(PIPELINE_DIR, "results"))
 STATUS_DIR = os.environ.get("PIPELINE_STATUS_DIR",
                             os.path.join(PIPELINE_DIR, "status"))
+# Brand name -> element id dictionary (harvested from owner-entered brand
+# values, see bridge/brand_dict.py). Committable knowledge file; absent
+# until the first harvest — a missing file simply means "no ids known".
+BRAND_DICT_PATH = os.environ.get(
+    "PIPELINE_BRAND_DICT",
+    os.path.join(REPO_ROOT, "knowledge", "corrections",
+                 BRAND_DICT_FILENAME))
 PROFILE_PATH = os.environ.get(
     "PIPELINE_PROFILE",
     os.path.join(REPO_ROOT, "knowledge", "categories", "drills.json"))
@@ -484,6 +499,18 @@ def process_batch(batch, profile, runner=default_runner):
             # into needs_manual_review, empty values dropped.
             report = validate_fill_plan({"items": raw_items},
                                         item["payload"], profile)
+            # Brand ids: a brand-field proposal whose text matches the
+            # harvested dictionary gets its numeric element id attached
+            # as value_id for the userscript element-link writer; names
+            # with no entry stay exactly as today (honest manual fill).
+            try:
+                brand_items, brand_attached = attach_brand_ids(
+                    report["items"],
+                    item["payload"].get("fields", [])
+                    if isinstance(item["payload"], dict) else [],
+                    load_brand_dict(BRAND_DICT_PATH))
+            except Exception:
+                brand_items, brand_attached = report["items"], 0
             result = {
                 "request_id": rid,
                 "card_id": item["payload"].get("card_id"),
@@ -492,7 +519,8 @@ def process_batch(batch, profile, runner=default_runner):
                 "agent": FILLDRAFT_AGENT,
                 "model": MODEL or "session-default",
                 "attempts": invocations,
-                "fill_plan": {"items": report["items"]},
+                "fill_plan": {"items": brand_items},
+                "brand_ids_attached": brand_attached,
                 "validation": {
                     "stripped_locked": report["stripped_locked"],
                     "dropped": report["dropped"],

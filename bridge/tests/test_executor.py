@@ -374,3 +374,82 @@ def test_build_batch_file_logs_counts_and_size(monkeypatch, tmp_path,
     # identity block and locked_note untouched
     assert doc["batch"][0]["identity"]["article"] == "202367"
     assert "DO-NOT-PROPOSE" in doc["locked_note"]
+
+
+def test_batch_fields_always_includes_filled_description():
+    """Owner rule: DETAIL_TEXT reaches the batch even when the card already
+    carries a value (the plan UI diffs current->proposed; the draft agent
+    rewrites it)."""
+    snapshot = {"card_id": "267582", "fields": [
+        {"label": "admin chrome", "field_id": "DETAIL_TEXT",
+         "type": "textarea", "options": None,
+         "value": "<p>owner-filled description</p>", "locked": False},
+        {"label": "Диаметр (мм):", "field_id": "PROP[31][n0]",
+         "type": "text", "options": None, "value": "", "locked": False},
+    ]}
+    kept = hx.batch_fields(snapshot, CONTRACT_PROFILE)
+    by_id = {f["field_id"]: f for f in kept}
+    assert by_id["DETAIL_TEXT"]["value"] == "<p>owner-filled description</p>"
+
+
+def test_batch_fields_always_includes_filled_features_verbatim():
+    """Owner rule: PROP[468] reaches the batch even when filled; the
+    executor never rewrites description HTML itself (dealer-plate stripping
+    lives in tools/extract_cards.py at profile-build time, untouched)."""
+    value = "<ul><li>owner-filled body</li></ul>"
+    snapshot = {"card_id": "267582", "fields": [
+        {"label": "Особенности товара:",
+         "field_id": "PROP_468__267582_468__VALUE__TEXT_",
+         "type": "textarea", "options": None, "value": value,
+         "locked": False},
+        {"label": "Диаметр (мм):", "field_id": "PROP[31][n0]",
+         "type": "text", "options": None, "value": "", "locked": False},
+    ]}
+    kept = hx.batch_fields(snapshot, CONTRACT_PROFILE)
+    by_id = {f["field_id"]: f for f in kept}
+    assert (by_id["PROP_468__267582_468__VALUE__TEXT_"]["value"] == value)
+
+
+def test_process_batch_attaches_brand_id_from_dict(monkeypatch, tmp_path):
+    """Seeded dict + seeded snapshot: a brand proposal matching the
+    dictionary (case-insensitively) gets value_id; an unknown brand
+    passes through exactly as today (no value_id)."""
+    use_dirs(monkeypatch, tmp_path)
+    dict_path = os.path.join(str(tmp_path), "brand_dict.json")
+    with open(dict_path, "w", encoding="utf-8") as f:
+        json.dump({"brands": {"RUKO": {"id": 73323,
+                                       "updated_at": "2026-09-22T00:00:00"}}},
+                  f)
+    monkeypatch.setattr(hx, "BRAND_DICT_PATH", dict_path)
+
+    def brand_snapshot():
+        return {"card_id": "900001", "fields": [
+            {"label": "Бренд:", "field_id": "PROP[32][n0]", "type": "text",
+             "options": None, "value": "", "locked": False,
+             "note": 'linked/search (popup "..." button sibling)'},
+        ]}
+
+    rid_known, rid_unknown = "900001-brand", "900002-brand"
+    agent_items = {
+        rid_known: [{"field_id": "PROP[32][n0]", "value": "ruko",
+                     "source_url": ["https://maker.example/ruko"],
+                     "confidence": 0.9, "needs_manual_review": False}],
+        rid_unknown: [{"field_id": "PROP[32][n0]", "value": "Bosch",
+                       "source_url": ["https://shop.example/bosch"],
+                       "confidence": 0.8, "needs_manual_review": False}],
+    }
+    batch = [{"request_id": rid_known, "payload": brand_snapshot()},
+             {"request_id": rid_unknown, "payload": brand_snapshot()}]
+    outcomes = hx.process_batch(batch, PROFILE, runner=stub_ok(agent_items))
+    assert outcomes[rid_known]["ok"] is True
+    assert outcomes[rid_unknown]["ok"] is True
+    with open(os.path.join(hx.RESULT_DIR, rid_known + ".json"),
+              encoding="utf-8") as f:
+        known = json.load(f)
+    with open(os.path.join(hx.RESULT_DIR, rid_unknown + ".json"),
+              encoding="utf-8") as f:
+        unknown = json.load(f)
+    assert known["fill_plan"]["items"][0]["value_id"] == 73323
+    assert known["brand_ids_attached"] == 1
+    assert "value_id" not in unknown["fill_plan"]["items"][0]
+    assert unknown["brand_ids_attached"] == 0

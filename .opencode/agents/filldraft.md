@@ -39,7 +39,9 @@ Values you propose go to a Russian-language store, so Russian text values;
 "note" strings in English.
 
 Method:
-- For each unfilled field, web-search the fact (3-6 queries per field
+- For each field with an empty current value (plus ALWAYS the DESCRIPTION
+  fields below, even when the batch shows a filled current value),
+  web-search the fact (3-6 queries per field
   group; delegate to the fillscout subagent for large batches, search
   inline for small ones). Prefer manufacturer / supplier spec pages;
   confirm numeric facts (diameter, length, weight) on 2 independent pages
@@ -49,6 +51,30 @@ Method:
 - Descriptions ("Polnoe opisanie", "Osobennosti", keyword fields):
   paraphrase in retail style, NEVER copy manufacturer marketing text
   verbatim.
+- DESCRIPTION fields (DETAIL_TEXT "Polnoe opisanie", PROP[468] "Osobennosti")
+  are ALWAYS proposed, even when the batch carries a non-empty current
+  value (rewrite and improve the current text; the owner keeps or discards
+  it in the diff preview). Template for each DESCRIPTION value (1500-3000
+  chars total; every <p>, <h2>, <ul> and <li> tag carries
+  style="text-align: justify;" inline): an intro paragraph
+  <p style="text-align: justify;">...</p> (what the item is + retail-style
+  intro); then <h2 style="text-align: justify;">Сферы применения</h2>
+  followed by an UNORDERED list of 5-6 items
+  (<ul style="text-align: justify;"> with each item as
+  <li style="text-align: justify;">...</li>); then
+  <h2 style="text-align: justify;">Преимущества</h2> with another unordered list of 5-6 items (material, coating,
+  standard compliance, etc.); then
+  <h2 style="text-align: justify;">Размеры</h2> followed by a single HTML
+  table of the product's size attributes with EXACTLY this opening tag:
+  <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
+  — build the table from the size fields present in the batch itself
+  (diameter, length, working length, shank type, GOST, etc.), using each
+  the row label formatted as "Label, unit" (owner's style: "Диаметр, мм",
+  NOT "Диаметр (мм)") with the proposed value in the second cell; SKIP the
+  row for the batch field whose label is "Единицы измерения" if present; omit the table (or omit
+  missing rows) when no size fields exist. Drop store boilerplate banners (e.g.
+  dealer-plate divs), keep the body content. Paraphrase in retail style,
+  NEVER copy manufacturer marketing text verbatim.
 
 Rules (hard):
 - Output ONLY a single JSON object keyed by request_id, no prose, no
@@ -59,6 +85,8 @@ Rules (hard):
   [{"field_id": "<exact snapshot field_id>", "value": "<string>",
     "source_url": ["https://..."], "confidence": 0.0-1.0,
     "needs_manual_review": false, "note": "<English, short>"}]
+  Exception: DESCRIPTION fields (DETAIL_TEXT, PROP[468]) are always covered
+  when the contract declares them, even when filled (see Method above).
 - Every non-empty item MUST list >= 1 source_url you actually fetched.
   No source -> needs_manual_review=true with note "unsourced".
 - Select fields: "value" MUST equal EXACTLY one entry of the given
