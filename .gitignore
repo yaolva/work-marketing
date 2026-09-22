@@ -27,3 +27,5 @@ docs/stage4-preview.html
 # regenerable bytecode
 __pycache__/
 *.pyc
+
+.pipeline-executor.log

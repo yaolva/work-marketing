@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.2.2
+// @version      1.2.3
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,7 +20,7 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
-// v1.2.1 changelog: element-link/reference widgets (e.g. Brand) route to a
+// v1.2.3 changelog (auto apply_result report incl. rejected; rich-editor read-back verdict; unsaved flag reset on save): element-link/reference widgets (e.g. Brand) route to a
 // dedicated applyElementLink writer — never the plain-text path; text-only
 // proposals for such widgets go to manual review instead of saving as "0".
 // v1.2.2 changelog: real E-link layout is a named TEXT input holding the
@@ -1485,7 +1485,10 @@
           }
         }
       } catch (e) { /* readback best-effort */ }
-      return { status: 'ok', message: 'применено (проверьте визуально в редакторе)' };
+      // Read-back unavailable or mismatch: do NOT claim ok — the write is
+      // unverified, the owner must check the editor visually.
+      return { status: 'needs_manual',
+               message: 'редактор не подтвердил сохранение — проверьте вручную' };
     }
     function setNow() {
       try {
@@ -1693,6 +1696,11 @@
     }
     if (!queue.length) {
       overlayStatus('Ничего не отмечено (или всё уже применено).', true);
+      // Still capture the confirmation for the learning loop when fresh
+      // (never-applied) proposals remain: all of them count as rejected.
+      // Pure re-clicks after everything was applied send nothing new.
+      var fresh = rows.some(function (r) { return !r.done; });
+      if (fresh) { autoSendApplyResult(); }
       return;
     }
     var btn = document.getElementById('bcf5-apply');
@@ -1706,6 +1714,7 @@
           'Проверьте значения в форме, затем либо уйдите БЕЗ сохранения ' +
           '(черновой прогон), либо сохраните сами.', false);
         showReportSection();
+        autoSendApplyResult();
         return;
       }
       var idx = queue[pos];
@@ -1744,16 +1753,73 @@
 
   // ---- Correction loop (apply_result) ----
 
+  function autoSendApplyResult() {
+    // Learning loop: after every apply confirmation, capture ONE apply_result
+    // covering EVERY proposal shown in the preview — no manual step needed:
+    // unchecked → rejected; applied ok → approved; fail/manual/needs_manual
+    // → rejected (reason goes to the console log; the wire contract carries
+    // field_id strings only). Best-effort: failures warn() only and never
+    // block the already-finished apply flow. The manual «Отчёт о
+    // корректировках» below stays as an additional step for hand corrections.
+    var box = document.getElementById('bcf5-rows');
+    if (!box || !box.__bcf5rows || !box.__bcf5rows.length) { return; }
+    var cardId = box.__bcf5card || queryParam('ID') || '';
+    var category = box.__bcf5cat || '';
+    var approved = [];
+    var rejected = [];
+    for (var i = 0; i < box.__bcf5rows.length; i++) {
+      var r = box.__bcf5rows[i];
+      var fid = r.item.field_id;
+      if (r.done && r.result && r.result.status === 'ok') {
+        approved.push(fid);
+      } else {
+        rejected.push(fid);
+        if (r.done && r.result) {
+          log('auto apply_result: rejected ' + fid + ' (' + r.result.status +
+              ' — ' + r.result.message + ')');
+        } else {
+          log('auto apply_result: rejected ' + fid + ' (unchecked)');
+        }
+      }
+    }
+    bridgeRequest({ type: 'apply_result', token: bridgeToken(),
+                    payload: { card_id: String(cardId),
+                               category: String(category),
+                               approved: approved, rejected: rejected,
+                               user_corrections: [] } },
+      function (err, reply) {
+        if (err) {
+          warn('auto apply_result failed (best-effort, the apply itself is unaffected):', err);
+          return;
+        }
+        if (reply && reply.type === 'apply_result_ack') {
+          log('auto apply_result ack: written=' + reply.written +
+              ' path=' + reply.path +
+              ' (approved=' + approved.length +
+              ' rejected=' + rejected.length + ')');
+          var stat = document.getElementById('bcf5-rep-stat');
+          if (stat) {
+            stat.textContent = 'Автоматически записано: ' + reply.written +
+              ' (' + reply.path + '). Ниже можно добавить правки вручную.';
+          }
+        } else {
+          warn('auto apply_result: unexpected reply (best-effort):', reply);
+        }
+      });
+  }
+
   function showReportSection() {
     var box = document.getElementById('bcf5-rows');
     var rep = document.getElementById('bcf5-report');
     if (!box || !box.__bcf5rows || !rep) { return; }
+    // Every applied row is reportable — including manual/fail ones, so the
+    // owner can reject or correct them by hand on top of the auto-capture.
     var rows = box.__bcf5rows.filter(function (r) {
-      return r.done && r.result && r.result.status === 'ok';
+      return r.done && r.result;
     });
     if (!rows.length) {
       rep.style.display = '';
-      rep.innerHTML = '<b>Отчёт о корректировках:</b> нет успешно применённых полей — отправлять нечего.';
+      rep.innerHTML = '<b>Отчёт о корректировках:</b> нет применённых полей — отправлять нечего.';
       return;
     }
     var html = '<b>Отчёт о корректировках</b> <span style="color:#555">(необязательно; ' +
@@ -1846,6 +1912,11 @@
       e.preventDefault();
       e.returnValue = 'В форму внесены применённые значения, но карточка не сохранена. Уйти без сохранения?';
     });
+    // Once the owner legitimately saves, the warning must stop nagging.
+    var saveForm = document.querySelector('form[name^="form_element_"]');
+    if (saveForm) {
+      saveForm.addEventListener('submit', function () { unsavedApplied = false; });
+    }
   } catch (e) { /* warning is nice-to-have */ }
 
   function ensureLauncher() {
