@@ -1,0 +1,58 @@
+{
+  "drills": {
+    "category": "Свёрла и наборы свёрл",
+    "breadcrumb_keywords": [
+      "свёрл",
+      "сверл"
+    ],
+    "section_ids": []
+  },
+  "fasteners": {
+    "category": "Крепёж (болты)",
+    "breadcrumb_keywords": [
+      "крепеж",
+      "крепёж",
+      "болт",
+      "винт",
+      "гайка"
+    ],
+    "section_ids": []
+  },
+  "cutting": {
+    "category": "Резка (пильные диски, полотна)",
+    "breadcrumb_keywords": [
+      "пил",
+      "резк",
+      "диск",
+      "полотн"
+    ],
+    "section_ids": []
+  },
+  "chemistry": {
+    "category": "Химия (клеи, монтажная пена)",
+    "breadcrumb_keywords": [
+      "клей",
+      "герметик",
+      "пена",
+      "хими"
+    ],
+    "section_ids": []
+  },
+  "hand-tools": {
+    "category": "Ручной инструмент и измерения",
+    "breadcrumb_keywords": [
+      "ручн",
+      "измер",
+      "ключ",
+      "отвёртк",
+      "отвертк",
+      "молотк"
+    ],
+    "section_ids": []
+  },
+  "misc-consumables": {
+    "category": "Разное (расходники, защита, маркировка)",
+    "breadcrumb_keywords": [],
+    "section_ids": []
+  }
+}

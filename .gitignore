@@ -24,6 +24,11 @@ knowledge/pipeline/status/
 # tools/render_stage4_preview.py — never commit.
 docs/stage4-preview.html
 
+# Stage 6 self-learning reports: regenerable via
+# tools/analyze_corrections.py from corrections/*.jsonl — never commit.
+knowledge/corrections/report-*.txt
+knowledge/corrections/*.jsonl
+
 # regenerable bytecode
 __pycache__/
 *.pyc

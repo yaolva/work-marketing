@@ -74,6 +74,17 @@ PROFILE_PATH = os.environ.get(
     "PIPELINE_PROFILE",
     os.path.join(REPO_ROOT, "knowledge", "categories", "drills.json"))
 CATEGORY = os.environ.get("PIPELINE_CATEGORY", "drills")
+# Stage 6 multi-category roll-out: per-snapshot category resolution.
+# REGISTRY_PATH maps slugs to breadcrumb keywords + section ids;
+# CATEGORIES_DIR holds one committed profile per slug (registry.json
+# itself is skipped when loading). PIPELINE_PROFILE/PIPELINE_CATEGORY
+# stay as the fallback for snapshots without a usable category_hint.
+REGISTRY_PATH = os.environ.get(
+    "PIPELINE_REGISTRY",
+    os.path.join(REPO_ROOT, "knowledge", "categories", "registry.json"))
+CATEGORIES_DIR = os.environ.get(
+    "PIPELINE_CATEGORIES_DIR",
+    os.path.join(REPO_ROOT, "knowledge", "categories"))
 
 BATCH_SIZE = int(os.environ.get("PIPELINE_BATCH_SIZE", "3"))
 OPENCODE_TIMEOUT_S = float(os.environ.get("PIPELINE_OPENCODE_TIMEOUT", "600"))
@@ -199,6 +210,107 @@ def pending_requests():
     return [item for _, _, item in staged]
 
 
+def load_registry(path=None):
+    """Category registry {slug: {category, breadcrumb_keywords,
+    section_ids}}; missing/unreadable file means "no registry"."""
+    target = path or REGISTRY_PATH
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_profiles(categories_dir=None):
+    """All committed category profiles {slug: profile}.
+
+    registry.json itself is skipped (it is the resolution map, not a
+    field contract). Profiles that fail to parse are skipped silently;
+    an empty dict means "fall back to the single-PROFILE_PATH path".
+    """
+    target = categories_dir or CATEGORIES_DIR
+    try:
+        names = sorted(os.listdir(target))
+    except OSError:
+        return {}
+    profiles = {}
+    for name in names:
+        if not name.endswith(".json") or name == "registry.json":
+            continue
+        try:
+            with open(os.path.join(target, name), "r",
+                      encoding="utf-8") as f:
+                profiles[name[:-len(".json")]] = json.load(f)
+        except (OSError, ValueError):
+            continue
+    return profiles
+
+
+def resolve_category(payload, registry=None, fallback=None):
+    """Pick the category slug for one snapshot payload.
+
+    (a) exact section-id match: payload category_hint.sections values
+        (userscript sends [{value, text}, ...]) against registry
+        section_ids; (b) first registry slug whose breadcrumb_keywords
+        appear in the joined category_hint.breadcrumb text
+        (case-insensitive substring); (c) the PIPELINE_CATEGORY
+        fallback with a WARNING (covers snapshots without
+        category_hint, e.g. old envelopes).
+    """
+    fallback_slug = fallback if fallback is not None else CATEGORY
+    reg = registry if registry is not None else load_registry()
+    hint = {}
+    if isinstance(payload, dict):
+        hint = payload.get("category_hint", {}) or {}
+        if not isinstance(hint, dict):
+            hint = {}
+    # (a) exact section-id match
+    sections = hint.get("sections", []) or []
+    if not isinstance(sections, list):
+        sections = [sections]
+    seen_ids = set()
+    for entry in sections:
+        value = entry.get("value") if isinstance(entry, dict) else entry
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            seen_ids.add(text)
+    if seen_ids and isinstance(reg, dict):
+        for slug, entry in reg.items():
+            wanted = set()
+            if isinstance(entry, dict):
+                for raw in entry.get("section_ids", []) or []:
+                    token = str(raw).strip()
+                    if token:
+                        wanted.add(token)
+            if wanted and seen_ids & wanted:
+                print("executor: category resolved %s (section-id match)"
+                      % slug, flush=True)
+                return slug
+    # (b) breadcrumb keyword hit (case-insensitive, joined crumb text)
+    crumbs = hint.get("breadcrumb", []) or []
+    if not isinstance(crumbs, list):
+        crumbs = [crumbs]
+    blob = " ".join(str(crumb) for crumb in crumbs).casefold()
+    if blob.strip() and isinstance(reg, dict):
+        for slug, entry in reg.items():
+            keywords = entry.get("breadcrumb_keywords", []) \
+                if isinstance(entry, dict) else []
+            for keyword in keywords or []:
+                needle = str(keyword).casefold()
+                if needle and needle in blob:
+                    print("executor: category resolved %s "
+                          "(breadcrumb keyword %r)" % (slug, keyword),
+                          flush=True)
+                    return slug
+    # (c) fallback (also covers missing category_hint entirely)
+    print("executor: WARNING category unresolved, using fallback %s"
+          % fallback_slug, flush=True)
+    return fallback_slug
+
+
 def identity_of(snapshot):
     """Product identity for the draft prompt (search keys, NOT proposals)."""
     name, article = None, None
@@ -222,7 +334,7 @@ def identity_of(snapshot):
     return {"name": name, "article": article}
 
 
-def batch_fields(snapshot, profile=None):
+def batch_fields(snapshot, profile=None, category=None):
     """Unlocked snapshot fields for the draft prompt.
 
     Locked fields are omitted entirely (validator strips them downstream
@@ -237,8 +349,10 @@ def batch_fields(snapshot, profile=None):
     ~450 fields (~320 KB, mostly option lists) to ~25 (<30 KB).
 
     Fallback: if NO unlocked field matches (e.g. a normalization
-    regression), the unfiltered unlocked list is kept and a warning is
-    printed, so the batch can never silently come back empty.
+    regression, or a resolved category whose profile matches nothing),
+    the unfiltered unlocked list is kept and a warning is printed that
+    names the resolved category, so the batch can never silently come
+    back empty.
     With profile=None the legacy unfiltered behavior applies.
     """
     unlocked = []
@@ -265,9 +379,11 @@ def batch_fields(snapshot, profile=None):
     if not matched and unlocked:
         card_id = snapshot.get("card_id", "?") \
             if isinstance(snapshot, dict) else "?"
-        print("batch_fields: WARNING card %s: no contract match among %d "
-              "unlocked fields - keeping all (unfiltered fallback)"
-              % (card_id, len(unlocked)), flush=True)
+        scope = ("category %s" % category) if category else "no category"
+        print("batch_fields: WARNING card %s [%s]: no contract match "
+              "among %d unlocked fields - keeping all "
+              "(unfiltered fallback)"
+              % (card_id, scope, len(unlocked)), flush=True)
         return [_batch_field_entry(field) for field in unlocked]
     return [_batch_field_entry(field) for field in matched]
 
@@ -394,9 +510,9 @@ def profile_excerpt(profile):
     return excerpt
 
 
-def build_batch_file(batch, profile, dest_path):
+def build_batch_file(batch, profile, dest_path, category=None):
     doc = {
-        "category": CATEGORY,
+        "category": category or CATEGORY,
         "profile_contract": profile_excerpt(profile),
         "locked_note": ("DO-NOT-PROPOSE: NAME, CODE, article / barcode / "
                         "stock fields. They appear under identity for "
@@ -405,7 +521,8 @@ def build_batch_file(batch, profile, dest_path):
             {"request_id": item["request_id"],
              "card_id": item["payload"].get("card_id"),
              "identity": identity_of(item["payload"]),
-             "fields": batch_fields(item["payload"], profile)}
+             "fields": batch_fields(item["payload"], profile,
+                                    category or CATEGORY)}
             for item in batch
         ],
     }
@@ -468,7 +585,7 @@ def extract_result_object(text):
     return json.loads(text[start:end + 1])
 
 
-def process_batch(batch, profile, runner=default_runner):
+def process_batch(batch, profile, runner=default_runner, category=None):
     """Run one batch; return per-request outcomes.
 
     outcomes: {request_id: {"ok": bool, "result_file": str|None,
@@ -476,6 +593,9 @@ def process_batch(batch, profile, runner=default_runner):
     "invocations" is the ACTUAL number of `opencode run` process calls
     made for the batch (first try + at most one retry, shared by the whole
     batch) — every request in the batch reports that same count.
+    `category` stamps the batch file and every result file; defaults to
+    the PIPELINE_CATEGORY fallback (legacy single-profile callers pass
+    nothing and behave exactly as before).
     """
     outcomes = {item["request_id"]: {"ok": False, "result_file": None,
                                      "error": None, "invocations": 0}
@@ -484,7 +604,7 @@ def process_batch(batch, profile, runner=default_runner):
         return outcomes
     prompt_file = batch_temp_file()
     try:
-        build_batch_file(batch, profile, prompt_file)
+        build_batch_file(batch, profile, prompt_file, category)
         parsed, error, invocations = None, None, 0
         for _attempt in range(MAX_ATTEMPTS):
             invocations += 1
@@ -532,7 +652,7 @@ def process_batch(batch, profile, runner=default_runner):
             result = {
                 "request_id": rid,
                 "card_id": item["payload"].get("card_id"),
-                "category": CATEGORY,
+                "category": category or CATEGORY,
                 "produced_at": utcnow_iso(),
                 "agent": FILLDRAFT_AGENT,
                 "model": MODEL or "session-default",
@@ -557,21 +677,56 @@ def process_batch(batch, profile, runner=default_runner):
     return outcomes
 
 
+def _plan_category_jobs(pending, registry, profiles, fallback_profile):
+    """Group pending items by resolved category, chunked to BATCH_SIZE.
+
+    Returns [(slug, profile, chunk)] in first-seen category order;
+    chronological order holds within each category. A resolved slug
+    with no profile file falls back to PIPELINE_CATEGORY entirely.
+    """
+    groups = {}
+    for item in pending:
+        payload = item.get("payload", {}) if isinstance(item, dict) else {}
+        slug = resolve_category(payload, registry, CATEGORY)
+        if slug not in profiles:
+            print("executor: WARNING resolved category %s has no profile "
+                  "file, using fallback %s" % (slug, CATEGORY), flush=True)
+            slug = CATEGORY
+        groups.setdefault(slug, []).append(item)
+    jobs = []
+    for slug, items in groups.items():
+        profile = profiles.get(slug, fallback_profile)
+        for i in range(0, len(items), BATCH_SIZE):
+            jobs.append((slug, profile, items[i:i + BATCH_SIZE]))
+    return jobs
+
+
 def run_once(runner=default_runner):
     """One pass over all pending requests. Returns a summary dict.
 
     summary["invocations"] is the actual number of `opencode run`
     process calls made on this pass (one per batch attempt, not
     per request).
+
+    Stage 6: each request resolves its own category (resolve_category)
+    and is drafted against that category's profile; the result file is
+    stamped with the resolved slug. When no committable profiles load
+    at all, the legacy single-PROFILE_PATH path applies (backwards
+    compatibility for old envelopes and minimal installs).
     """
     ensure_dirs()
-    try:
-        with open(PROFILE_PATH, "r", encoding="utf-8") as f:
-            profile = json.load(f)
-    except (OSError, ValueError) as exc:
-        print("cannot load profile %s: %s" % (PROFILE_PATH, exc), flush=True)
-        return {"pending": 0, "done": 0, "errors": 0, "invocations": 0,
-                "elapsed_s": 0.0, "fatal": str(exc)}
+    registry = load_registry()
+    profiles = load_profiles()
+    fallback_profile = profiles.get(CATEGORY) if profiles else None
+    if profiles and fallback_profile is None:
+        try:
+            with open(PROFILE_PATH, "r", encoding="utf-8") as f:
+                fallback_profile = json.load(f)
+        except (OSError, ValueError) as exc:
+            print("cannot load fallback profile %s: %s"
+                  % (PROFILE_PATH, exc), flush=True)
+            return {"pending": 0, "done": 0, "errors": 0, "invocations": 0,
+                    "elapsed_s": 0.0, "fatal": str(exc)}
     pending = pending_requests()
     summary = {"pending": len(pending), "done": 0, "errors": 0,
                "invocations": 0, "elapsed_s": 0.0}
@@ -579,10 +734,23 @@ def run_once(runner=default_runner):
         print("executor: no pending requests in %s" % REQUEST_DIR, flush=True)
         return summary
     started = time.monotonic()
-    batches = [pending[i:i + BATCH_SIZE]
-               for i in range(0, len(pending), BATCH_SIZE)]
-    for batch in batches:
-        outcomes = process_batch(batch, profile, runner)
+    if profiles:
+        jobs = _plan_category_jobs(pending, registry, profiles,
+                                   fallback_profile)
+    else:
+        try:
+            with open(PROFILE_PATH, "r", encoding="utf-8") as f:
+                profile = json.load(f)
+        except (OSError, ValueError) as exc:
+            print("cannot load profile %s: %s" % (PROFILE_PATH, exc),
+                  flush=True)
+            return {"pending": 0, "done": 0, "errors": 0, "invocations": 0,
+                    "elapsed_s": 0.0, "fatal": str(exc)}
+        jobs = [(CATEGORY, profile,
+                 pending[i:i + BATCH_SIZE])
+                for i in range(0, len(pending), BATCH_SIZE)]
+    for slug, profile, batch in jobs:
+        outcomes = process_batch(batch, profile, runner, slug)
         # Actual `opencode run` calls: counted ONCE per batch (every
         # request in a batch shares the same invocations count, so summing
         # per-request would multiply one call by the batch size).

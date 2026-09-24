@@ -48,6 +48,11 @@ def use_dirs(monkeypatch, tmp_path):
     with open(profile_path, "w", encoding="utf-8") as f:
         json.dump(PROFILE, f)
     monkeypatch.setattr(hx, "PROFILE_PATH", profile_path)
+    # Stage 6: isolate the category globals too, so run_once() resolves
+    # against the fixture profile (no category_hint -> fallback drills).
+    monkeypatch.setattr(hx, "CATEGORIES_DIR", root)
+    monkeypatch.setattr(hx, "REGISTRY_PATH",
+                        os.path.join(root, "registry.json"))
     hx.ensure_dirs()
     return root
 

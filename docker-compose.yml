@@ -13,6 +13,9 @@ services:
       BRIDGE_CONFIG: /app/local.config.json
     volumes:
       - ./knowledge:/app/knowledge
+      # Stage 6: host-side self-learning analyzer (tools/) is importable in
+      # the container test image so bridge/tests cover it (read-only).
+      - ./tools:/app/tools:ro
       # Tolerates absence: server falls back to Origin-less-only default.
       - ./local.config.json:/app/local.config.json:ro
     # Run as the host user so bind-mounted files stay writable host-side.
