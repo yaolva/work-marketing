@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.2.3
+// @version      1.2.6
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,17 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.2.6 changelog (manual-vs-fail styling): manual/needs-manual rows
+// get their own amber styling (row border + status text), never the red
+// fail styling — amber = fill in by hand, red = true error only.
+// v1.2.5 changelog (label hygiene): rowLabel strips script/style/
+// noscript/template nodes from a clone of the label cell before reading
+// textContent — live card pages embed inline BX.adminMenu scripts there.
+// v1.2.4 changelog (wait-for-plan polling): a not_found reply no longer
+// ends the request — the script polls fill_plan_request every 10 s (max 45
+// tries / ~7.5 min) with an informational progress status, then renders the
+// plan through the normal path on first success. Manual retry cancels any
+// running poll first, so polls never stack.
 // v1.2.3 changelog (auto apply_result report incl. rejected; rich-editor read-back verdict; unsaved flag reset on save): element-link/reference widgets (e.g. Brand) route to a
 // dedicated applyElementLink writer — never the plain-text path; text-only
 // proposals for such widgets go to manual review instead of saving as "0".
@@ -210,7 +221,15 @@
       if (cells.length < 2) { cells = row.querySelectorAll('td'); }
       if (cells.length >= 2) {
         // First cell of the row is the label cell on Bitrix admin forms.
-        var t = (cells[0].textContent || '').replace(/\s+/g, ' ').trim();
+        // Live card pages embed inline <script> blocks (BX.adminMenu
+        // calls) inside that cell: clone first, strip non-content nodes
+        // from the clone (never mutate the live DOM), then read text.
+        var clone = cells[0].cloneNode(true);
+        var junk = clone.querySelectorAll('script, style, noscript, template');
+        for (var j = 0; j < junk.length; j++) {
+          try { junk[j].remove(); } catch (e) {}
+        }
+        var t = (clone.textContent || '').replace(/\s+/g, ' ').trim();
         if (t) { return t; }
       }
     }
@@ -682,7 +701,123 @@
     return getStored(BRIDGE_TOKEN_KEY, null);
   }
 
+  // Wait-for-plan polling: after a not_found reply the bridge simply has
+  // no plan for this card yet (pipeline still working). Poll the same
+  // fill_plan_request every 10 s, max FILL_PLAN_POLL_MAX tries (~7.5 min).
+  // Single outstanding poll only: any new request cancels the previous one.
+  var FILL_PLAN_POLL_INTERVAL_MS = 10000;
+  var FILL_PLAN_POLL_MAX = 45;
+
+  var fillPlanPollTimer = null;
+  var fillPlanPollCardId = null;
+
+  function stopFillPlanPoll() {
+    fillPlanPollCardId = null;
+    if (fillPlanPollTimer) {
+      try { clearTimeout(fillPlanPollTimer); } catch (e) {}
+      fillPlanPollTimer = null;
+    }
+  }
+
+  function storeFillPlanReply(reply) {
+    try { window.__bitrixFillPlan = reply; } catch (e) {}
+    try {
+      if (typeof unsafeWindow !== 'undefined' && unsafeWindow) {
+        unsafeWindow.__bitrixFillPlan = reply;
+      }
+    } catch (e) {}
+    try {
+      window.localStorage.setItem('bitrix-card-fill:last-fill-plan',
+        JSON.stringify(reply));
+    } catch (e) {}
+  }
+
+  // Shared reply handling for the initial request and every poll tick.
+  // Returns 'ok' | 'not_found' | 'error'. Never starts polling itself.
+  function handleFillPlanReply(snap, cardId, reply) {
+    if (!reply) {
+      overlayStatus('Пустой ответ моста.', true);
+      return 'error';
+    }
+    if (reply.type === 'error') {
+      warn('bridge refused fill_plan:', reply.code, reply.message);
+      if (reply.code === 'not_found') {
+        return 'not_found';
+      }
+      overlayStatus('Мост отказал: ' + reply.code + ' — ' + reply.message, true);
+      return 'error';
+    }
+    if (reply.type !== 'fill_plan' ||
+        !reply.fill_plan ||
+        Object.prototype.toString.call(reply.fill_plan.items) !== '[object Array]') {
+      overlayStatus('Неожиданный ответ моста (см. консоль).', true);
+      warn('fill_plan: unexpected reply:', reply);
+      return 'error';
+    }
+    storeFillPlanReply(reply);
+    renderPlanRows(snap, reply);
+    return 'ok';
+  }
+
+  function currentCardId() {
+    try { return queryParam('ID'); } catch (e) { return null; }
+  }
+
+  function pollForFillPlan(cardId, snap, attempt) {
+    if (attempt > FILL_PLAN_POLL_MAX) {
+      if (fillPlanPollCardId !== String(cardId)) { return; }
+      stopFillPlanPoll();
+      overlayStatus('План так и не появился за ~7 минут — проверьте, ' +
+        'что мост и executor работают, и нажмите „Заново".', true);
+      return;
+    }
+    // Context changed (another card opened in this tab): stop quietly.
+    var nowId = currentCardId();
+    if (nowId && String(nowId) !== String(cardId)) { stopFillPlanPoll(); return; }
+    fillPlanPollCardId = String(cardId);
+    overlayStatus('Жду, пока мост подготовит план для карточки ' + cardId +
+      ' (проверка ' + attempt + ' из ' + FILL_PLAN_POLL_MAX +
+      ', каждые 10 сек)…', false);
+    if (fillPlanPollTimer) {
+      try { clearTimeout(fillPlanPollTimer); } catch (e) {}
+      fillPlanPollTimer = null;
+    }
+    fillPlanPollTimer = setTimeout(function () {
+      fillPlanPollTimer = null;
+      if (fillPlanPollCardId !== String(cardId)) { return; }
+      var liveId = currentCardId();
+      if (liveId && String(liveId) !== String(cardId)) {
+        stopFillPlanPoll();
+        return;
+      }
+      bridgeRequest({ type: 'fill_plan_request', token: bridgeToken(),
+                      card_id: String(cardId) },
+        function (err, reply) {
+          if (fillPlanPollCardId !== String(cardId)) { return; }
+          if (err) {
+            warn('fill_plan poll failed:', err);
+            stopFillPlanPoll();
+            overlayStatus('Ошибка запроса: ' + err.message, true);
+            return;
+          }
+          var res = handleFillPlanReply(snap, cardId, reply);
+          if (res === 'not_found') {
+            pollForFillPlan(cardId, snap, attempt + 1);
+            return;
+          }
+          // Success or terminal error: polling ends here.
+          stopFillPlanPoll();
+          if (res === 'ok') {
+            toast('План готов — заполняю', false);
+          }
+        });
+    }, FILL_PLAN_POLL_INTERVAL_MS);
+  }
+
   function requestFillPlan() {
+    // A manual retry (or a second click) while a poll is running must not
+    // stack two polls: cancel anything outstanding before starting anew.
+    stopFillPlanPoll();
     var access = checkAccess();
     if (!access.ok) {
       toast('domain not in allowlist, plan not requested.', true);
@@ -715,38 +850,10 @@
           overlayStatus('Ошибка запроса: ' + err.message, true);
           return;
         }
-        if (!reply) {
-          overlayStatus('Пустой ответ моста.', true);
-          return;
+        var res = handleFillPlanReply(snap, cardId, reply);
+        if (res === 'not_found') {
+          pollForFillPlan(cardId, snap, 1);
         }
-        if (reply.type === 'error') {
-          warn('bridge refused fill_plan:', reply.code, reply.message);
-          if (reply.code === 'not_found') {
-            overlayStatus('Плана для карточки ' + cardId + ' у моста пока нет. ' +
-              'Сначала отправьте снимок (Send snapshot to bridge) и дождитесь готового плана.', true);
-          } else {
-            overlayStatus('Мост отказал: ' + reply.code + ' — ' + reply.message, true);
-          }
-          return;
-        }
-        if (reply.type !== 'fill_plan' ||
-            !reply.fill_plan ||
-            Object.prototype.toString.call(reply.fill_plan.items) !== '[object Array]') {
-          overlayStatus('Неожиданный ответ моста (см. консоль).', true);
-          warn('fill_plan: unexpected reply:', reply);
-          return;
-        }
-        try { window.__bitrixFillPlan = reply; } catch (e) {}
-        try {
-          if (typeof unsafeWindow !== 'undefined' && unsafeWindow) {
-            unsafeWindow.__bitrixFillPlan = reply;
-          }
-        } catch (e) {}
-        try {
-          window.localStorage.setItem('bitrix-card-fill:last-fill-plan',
-            JSON.stringify(reply));
-        } catch (e) {}
-        renderPlanRows(snap, reply);
       });
   }
 
@@ -768,6 +875,8 @@
     '.bcf5-row{border-bottom:1px solid #e3e6e8;padding:8px 14px;}' +
     '.bcf5-row.applied-ok{border-left:5px solid #4caf50;background:#f2faf2;}' +
     '.bcf5-row.applied-fail{border-left:5px solid #c00;background:#fdf3f3;}' +
+    '.bcf5-row.applied-manual{border-left:5px solid #e69500;background:#fff8e8;}' +
+    '.bcf5-row.needs-manual{border-left:5px solid #e69500;background:#fff8e8;}' +
     '.bcf5-lab{font-weight:bold;}' +
     '.bcf5-fid{font:11px monospace;color:#777;margin-left:8px;}' +
     '.bcf5-badge{display:inline-block;border-radius:3px;padding:1px 7px;font-size:11px;' +
@@ -780,7 +889,7 @@
     '.bcf5-src{font-size:12px;margin-top:3px;} .bcf5-src a{margin-right:6px;}' +
     '.bcf5-note{font-size:11px;color:#555;font-style:italic;margin-top:3px;}' +
     '.bcf5-apply{margin-top:6px;} .bcf5-stat{margin-left:10px;font-weight:bold;}' +
-    '.bcf5-stat.ok{color:#2e7d32;} .bcf5-stat.fail{color:#c00;} .bcf5-stat.manual{color:#7a5b00;}' +
+    '.bcf5-stat.ok{color:#2e7d32;} .bcf5-stat.fail{color:#c00;} .bcf5-stat.manual{color:#b26a00;}' +
     '.bcf5-locknote{font-size:11px;color:#777;font-style:italic;margin-top:3px;}' +
     '#bcf5-btns{padding:10px 14px;background:#eef1f3;}' +
     '#bcf5-btns input{margin-right:8px;padding:4px 16px;font-size:13px;}' +
@@ -836,6 +945,7 @@
   }
 
   function closeOverlay(silent) {
+    stopFillPlanPoll();
     try {
       var ov = overlayEl();
       if (ov) { ov.remove(); }
@@ -905,7 +1015,9 @@
             'title="' + escHtml(href) + '">[' + (u + 1) + ']</a>';
         }
       }
-      html += '<div class="bcf5-row" data-fid="' + escHtml(it.field_id) + '">' +
+      html += '<div class="bcf5-row' +
+        (it.needs_manual_review ? ' needs-manual' : '') +
+        '" data-fid="' + escHtml(it.field_id) + '">' +
         '<label><input type="checkbox" class="bcf5-check"' +
         (row.checked ? ' checked' : '') + '> ' +
         '<span class="bcf5-lab">' + escHtml(row.label) + '</span></label>' +
@@ -1673,13 +1785,18 @@
     done(applyTextControl(el, item.value));
   }
 
-  function markLiveField(fieldId, ok) {
-    // Clear marker on the live form control itself (helps dry-run review).
+  function markLiveField(fieldId, status) {
+    // Live-form outline mirrors the overlay verdict colors: green = ok,
+    // amber = manual (fill in by hand), red = true failure only.
+    // Accepts 'ok' | 'manual' | 'fail' (plain true/false kept working).
+    var color = '#c00';
+    if (status === true || status === 'ok') { color = '#4caf50'; }
+    else if (status === 'manual') { color = '#e69500'; }
     try {
       var els = findFieldElements(fieldId);
       for (var i = 0; i < els.length; i++) {
         if (!els[i].offsetParent) { continue; }
-        els[i].style.outline = ok ? '2px solid #4caf50' : '2px solid #c00';
+        els[i].style.outline = '2px solid ' + color;
         els[i].style.outlineOffset = '1px';
       }
     } catch (e) { /* marker is nice-to-have */ }
@@ -1732,15 +1849,19 @@
                 : (res.status === 'needs_manual' || res.status === 'manual')
                   ? 'manual' : 'fail');
           }
-          rowEl.className += res.status === 'ok' ? ' applied-ok' : ' applied-fail';
+          rowEl.className += res.status === 'ok' ? ' applied-ok'
+            : (res.status === 'needs_manual' || res.status === 'manual')
+              ? ' applied-manual' : ' applied-fail';
           var chk = rowEl.querySelector('.bcf5-check');
           if (chk) { chk.disabled = true; }
         }
         if (res.status === 'ok') {
           unsavedApplied = true;
-          markLiveField(row.item.field_id, true);
+          markLiveField(row.item.field_id, 'ok');
+        } else if (res.status === 'needs_manual' || res.status === 'manual') {
+          markLiveField(row.item.field_id, 'manual');
         } else {
-          markLiveField(row.item.field_id, false);
+          markLiveField(row.item.field_id, 'fail');
         }
         pos++;
         overlayStatus('Применение: ' + pos + '/' + queue.length + '…', false);

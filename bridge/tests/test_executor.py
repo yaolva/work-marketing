@@ -309,6 +309,24 @@ def test_norm_label_strips_hints_units_case():
     assert hx.snapshot_code("DETAIL_TEXT") == "DETAIL_TEXT"
 
 
+def test_norm_label_strips_admin_menu_garbage():
+    garbage = (
+        "BX.adminMenu.setMinimizedState(true);"
+        "BX.adminMenu.registerTopMenu(["
+        "{id:'menu1',text:'Menu 1'},{id:'menu2',text:'Menu 2'}]);"
+        "BX.adminMenu.registerItem({id:'item1',action:'doFoo(1)'});"
+        "Описание:"
+    )
+    assert hx.norm_label(garbage) == "описание"
+
+
+def test_norm_label_admin_menu_prefix_with_hint_and_unit():
+    assert hx.norm_label(
+        "BX.adminMenu.setMinimizedState(false);"
+        "BX.hint_replace(BX('hint_31'), 'Только числовые'); Диаметр (мм):"
+    ) == "диаметр"
+
+
 def test_batch_fields_filters_to_contract():
     snapshot = make_big_snapshot()
     assert len(snapshot["fields"]) > 400

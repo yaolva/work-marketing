@@ -288,6 +288,11 @@ def _batch_field_entry(field):
 _PROP_NUM_RE = re.compile(r"^PROP\[(\d+)\]")
 _MANGLED_PROP_RE = re.compile(r"^PROP_(\d+)__")
 _PAREN_SUFFIX_RE = re.compile(r"\s*\([^()]*\)\s*$")
+# Inline admin-menu JS leaking into a real-card label cell (the cell's
+# <script> text lands in textContent): simple BX.adminMenu.xxx(...) calls
+# without nested parens. Calls WITH nested parens (registerItem({...}))
+# are handled by the ']);' cut in norm_label below.
+_ADMIN_MENU_CALL_RE = re.compile(r"BX\.adminMenu\.\w+\s*\([^()]*\)\s*;?")
 
 
 def snapshot_code(field_id):
@@ -314,10 +319,23 @@ def norm_label(text):
 
     Casefolds, unifies whitespace, drops the BX.hint_replace(...) JS
     prefix real-card labels carry (the human label follows the last
-    ');'), strips trailing ':'/'*', then trailing parenthesized units
-    ('Диаметр (мм)' -> 'диаметр').
+    ');'), drops leaked BX.adminMenu... script runs the same way (the
+    human label follows the last ']);'), strips trailing ':'/'*',
+    then trailing parenthesized units ('Диаметр (мм)' -> 'диаметр').
     """
     text = str(text or "")
+    if "BX.adminMenu" in text:
+        text = _ADMIN_MENU_CALL_RE.sub(" ", text)
+        cut = text.rfind("]);")
+        if cut >= 0:
+            text = text[cut + 3:]
+        if "BX.adminMenu" in text:
+            # Nested-paren leftovers the regex could not balance: drop
+            # through the last statement terminator.
+            cut = text.rfind(";")
+            if cut >= 0:
+                text = text[cut + 1:]
+        text = text.lstrip(" ;,")
     if "BX.hint_replace" in text:
         cut = text.rfind(");")
         if cut >= 0:
