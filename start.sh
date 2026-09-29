@@ -87,7 +87,8 @@ if pgrep -f "python3 bridge/host_executor.py" >/dev/null 2>&1; then
   EXEC_MSG="Помощник: уже работает"
 else
   echo "Помощник не запущен — запускаю host_executor..."
-  PIPELINE_MODEL=opencode-go/qwen3.8-flash nohup python3 bridge/host_executor.py >> .pipeline-executor.log 2>&1 &
+  # PIPELINE_MODEL can be overridden from the environment; default stays qwen flash.
+  PIPELINE_MODEL="${PIPELINE_MODEL:-opencode-go/qwen3.8-flash}" nohup python3 bridge/host_executor.py >> .pipeline-executor.log 2>&1 &
   # Give it a moment, then verify it stayed up.
   sleep 2
   if pgrep -f "python3 bridge/host_executor.py" >/dev/null 2>&1; then

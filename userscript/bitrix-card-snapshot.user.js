@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.2
+// @version      1.3.3
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,7 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.3 changelog (template-without-series crash + empty-sizeD rule + honest unchecked verdicts): modmRefreshInfo shows template-without-series as a normal state (series line falls back to 'Серия: не записана'), refresh calls guarded with honest red status; parser drops empty-sizeD rows into skippedDetails («нет диаметра», counted in the 10% gate), validator no longer separately rejects them; applyCheckable generic branch reports needs_manual when the value fits no box and nothing is checked; first-paragraph swap verification requires the NEW size in the first <p> (no-op is failure); dead fromP14 dropped.
 // v1.3.2 changelog (review fixes F1-F6 + nits): mod-master PROP[104] rows
 // carry lockExempt (pipeline lock semantics unchanged); template harvest no
 // longer gated on NAME size token (sizeMissing flag + amber warn); dead
@@ -1251,6 +1252,37 @@
                  message: 'флажок не подтвердился чтением — проверьте вручную' };
       }
     }
+    // v1.3.3 (R3b): generic value-match branch only — if the plan's values
+    // contain none of the DOM box values and nothing ends up checked, the
+    // value did not fit the flag (mirrors applySelect's missing-option
+    // behavior). The normal single-flag true/Y/1 path stays as-is (boolean
+    // intent, not a value match); radios are excluded as well.
+    var singleBoolPath = (boxes.length === 1 && vals.length === 1 &&
+      (vals[0] === 'true' || vals[0] === 'false' ||
+       vals[0] === 'Y' || vals[0] === 'N' ||
+       vals[0] === '1' || vals[0] === '0'));
+    if (!singleBoolPath) {
+      var hasRadio = false;
+      for (var g = 0; g < boxes.length; g++) {
+        if (boxes[g].type === 'radio') { hasRadio = true; break; }
+      }
+      if (!hasRadio) {
+        var matchedAny = false;
+        for (var m = 0; m < boxes.length; m++) {
+          if (vals.indexOf(boxes[m].value) !== -1) { matchedAny = true; break; }
+        }
+        if (!matchedAny) {
+          var anyChecked = false;
+          for (var u = 0; u < boxes.length; u++) {
+            if (boxes[u].checked) { anyChecked = true; break; }
+          }
+          if (!anyChecked) {
+            return { status: 'needs_manual',
+                     message: 'значение не подошло к флажку — проверьте вручную' };
+          }
+        }
+      }
+    }
     return { status: 'ok', message: 'применено ✓' };
   }
 
@@ -2167,8 +2199,10 @@
         !s.sizes.length) { return false; }
     for (var i = 0; i < s.sizes.length; i++) {
       var r = s.sizes[i];
-      if (!r || !MODM_ARTICLE_RE.test(String(r.article || '')) ||
-          !String(r.sizeD || '').trim()) { return false; }
+      // v1.3.3 (R2): single consistent rule — the parser drops empty-sizeD
+      // rows into skippedDetails («нет диаметра», counted in the 10% gate),
+      // so the validator no longer separately rejects them here.
+      if (!r || !MODM_ARTICLE_RE.test(String(r.article || ''))) { return false; }
     }
     return true;
   }
@@ -2294,11 +2328,19 @@
         skippedDetails.push({ row: r + 1, reason: 'артикул не 4–7 цифр', article: article });
         continue;
       }
+      // v1.3.3 (R2): empty sizeD rows are dropped here (not in the
+      // validator) and count toward the same >10% skipped gate.
+      var sizeD = cellText(trs[r], col.sizeD);
+      if (!sizeD.trim()) {
+        skipped++;
+        skippedDetails.push({ row: r + 1, reason: 'нет диаметра', article: article });
+        continue;
+      }
       out.push({
         article: article,
         type: cellText(trs[r], col.type),
         inch: cellText(trs[r], col.inch),
-        sizeD: cellText(trs[r], col.sizeD),
+        sizeD: sizeD,
         sxbRaw: cellText(trs[r], col.sxb),
         nutRaw: cellText(trs[r], col.nut),
         threadRaw: cellText(trs[r], col.thread),
@@ -2403,6 +2445,8 @@
     var pid = modmLastParentId();
     var series = pid ? modmGet(modmSeriesKey(pid)) : null;
     var tpl = pid ? modmGet(modmTemplateKey(pid)) : null;
+    // v1.3.3 (R1): template-without-series is a normal displayable state —
+    // the empty-memory branch requires BOTH stores to be missing/invalid.
     if (!pid || (!modmValidSeries(series) && !modmValidTemplate(tpl))) {
       info.textContent = 'Память пуста: сначала откройте карточку родителя ' +
         'и нажмите «Запомнить данные серии», затем готовую модификацию — ' +
@@ -2411,9 +2455,12 @@
       return;
     }
     // F4: the picker always shows WHICH parent series is active, plus the
-    // wrong-series guard.
-    var seriesLine = 'Серия: ' + (series.parentName || '(без названия)') +
-      ' (ID ' + pid + ')';
+    // wrong-series guard. v1.3.3 (R1): template-without-series is a normal
+    // displayable state — never dereference a null series here.
+    var seriesLine = modmValidSeries(series)
+      ? 'Серия: ' + (series.parentName || '(без названия)') +
+        ' (ID ' + pid + ')'
+      : 'Серия: не записана (ID ' + pid + ')';
     var parts = [];
     if (modmValidSeries(series)) { parts.push('размеров: ' + series.sizes.length); }
     else { parts.push('серия НЕ записана'); }
@@ -2462,7 +2509,13 @@
         if (!p) { return; }
         p.style.display = (p.style.display === 'none' || !p.style.display)
           ? '' : 'none';
-        if (p.style.display !== 'none') { modmRefreshInfo(); }
+        if (p.style.display !== 'none') {
+          try { modmRefreshInfo(); }
+          catch (e) {
+            modmStatus('Не удалось обновить панель (см. консоль).', true);
+            warn('mod-master: modmRefreshInfo failed:', e);
+          }
+        }
       };
       document.body.appendChild(b);
     } catch (e) { /* panel is nice-to-have; core flow remains */ }
@@ -2628,7 +2681,11 @@
       return;
     }
     modmSet('last', { parentId: parentId });
-    modmRefreshInfo();
+    try { modmRefreshInfo(); }
+    catch (e) {
+      modmStatus('Шаблон записан, но панель не обновилась (см. консоль).', true);
+      warn('mod-master: modmRefreshInfo failed after template store:', e);
+    }
     var msg = 'Шаблон записан: родитель ' + parentId + ', размер ' +
       templateSizeD + '.';
     if (sizeMissing) {
@@ -2650,11 +2707,10 @@
     // parent. F4: with an empty PROP[14] and >1 stored series, never guess
     // silently — return a chooser instead.
     var pid = null;
-    var fromP14 = false;
     try {
       var p14 = modmPropInput(14, 'text');
       var v = p14 ? String(p14.value || '').trim() : '';
-      if (MODM_NUMERIC_RE.test(v) && v !== '0') { pid = v; fromP14 = true; }
+      if (MODM_NUMERIC_RE.test(v) && v !== '0') { pid = v; }
     } catch (e) {}
     if (!pid) {
       var all = modmListStoredSeries();
@@ -2670,7 +2726,7 @@
     if (!modmValidTemplate(tpl)) {
       return { error: 'Шаблон описания для родителя ' + pid + ' не записан. Откройте готовую модификацию и нажмите «Запомнить шаблон описания».' };
     }
-    return { parentId: pid, series: series, tpl: tpl, fromP14: fromP14 };
+    return { parentId: pid, series: series, tpl: tpl };
   }
 
   function modmBuildDesc(tpl, row) {
@@ -2689,21 +2745,14 @@
       var ph = firstP.innerHTML.split(oldSize).join(newSize);
       try { firstP.innerHTML = ph; } catch (e) {}
     }
-    // F5: verify the replacement actually happened — the chosen size token
-    // must be present in the resulting HTML near the first <p>.
+    // F5: verify the replacement actually happened. v1.3.3 (R3c): a no-op
+    // is failure — the resulting first <p> must contain the NEW size; if it
+    // holds only the template's old size, the row goes needs_manual. The
+    // search is NOT widened to the rest of the document.
     var sizeSwapped = false;
     try {
       if (firstP && newSize && firstP.innerHTML.indexOf(newSize) !== -1) {
         sizeSwapped = true;
-      } else if (firstP && newSize) {
-        var fullNow = holder.innerHTML;
-        var anchor = '';
-        try { anchor = firstP.outerHTML.slice(0, 120); } catch (e) {}
-        var at = anchor ? fullNow.indexOf(anchor) : -1;
-        var near = at !== -1
-          ? fullNow.slice(Math.max(0, at - 500), at + 2000)
-          : fullNow.slice(0, 2000);
-        if (near.indexOf(newSize) !== -1) { sizeSwapped = true; }
       }
     } catch (e) { /* sizeSwapped stays false -> honest manual */ }
     // (ii) Vertical "Размеры" table: match key cells, set value cells.
