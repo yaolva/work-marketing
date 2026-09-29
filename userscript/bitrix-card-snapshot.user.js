@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.2.6
-// @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only).
+// @version      1.3.2
+// @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
 // @match        file:///*.html*
@@ -20,6 +20,23 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.2 changelog (review fixes F1-F6 + nits): mod-master PROP[104] rows
+// carry lockExempt (pipeline lock semantics unchanged); template harvest no
+// longer gated on NAME size token (sizeMissing flag + amber warn); dead
+// name/bolt store fields dropped; series chooser + explicit size pick +
+// panel series line; first-paragraph size-swap verification + checkbox
+// read-back; 4-7-digit articles with per-row diagnostics and 10% bad-row
+// gate; vertical-table «Размер» '-' → size + ' мм'; MODM_FIELDS constant.
+// v1.3.1 changelog (scope trimmed per owner: name/linking manual):
+// removed the parent-side PROP[256] list action (+ its id:size parsing
+// helpers) and the NAME + PROP[14] plan rows; auto-fill is now articul +
+// size + checkbox + description only, with a one-line overlay note that
+// name/linking stay manual. (v1.3.2 dropped the nameTemplate/bolt store
+// fields entirely.)
+// v1.3.0 changelog (modification-master pilot, additive): self-contained
+// "mod-master" section (localStorage series+template store, parent/mod
+// panel actions, mod fill overlay reusing the Stage-5 writers, parent-side
+// PROP[256] list append). Existing snapshot/apply/report flow untouched.
 // v1.2.6 changelog (manual-vs-fail styling): manual/needs-manual rows
 // get their own amber styling (row border + status text), never the red
 // fail styling — amber = fill in by hand, red = true error only.
@@ -265,7 +282,11 @@
     return null;
   }
 
-  function isLocked(name, label) {
+  function isLocked(name, label, lockExempt) {
+    // F1: mod-master PROP[104] rows carry lockExempt (set ONLY by
+    // modmBuildRows). The pipeline path never passes it, so its locked
+    // semantics (incl. locked 'Артикул') are unchanged.
+    if (lockExempt) { return false; }
     for (var i = 0; i < LOCKED_FIELDS.length; i++) {
       var rule = LOCKED_FIELDS[i];
       if (rule.namePattern && rule.namePattern.test(name || '')) { return true; }
@@ -1210,6 +1231,26 @@
         }
       }
     }
+    // F5 read-back: native confirm like the other writers. A checkbox that
+    // did not take the value is honest needs_manual, never a fake ok.
+    for (var v = 0; v < boxes.length; v++) {
+      var chk = boxes[v];
+      var expected;
+      if (chk.type === 'radio') {
+        expected = vals.indexOf(chk.value) !== -1;
+      } else if (boxes.length === 1 && vals.length === 1 &&
+                 (vals[0] === 'true' || vals[0] === 'false' ||
+                  vals[0] === 'Y' || vals[0] === 'N' ||
+                  vals[0] === '1' || vals[0] === '0')) {
+        expected = (vals[0] === 'true' || vals[0] === 'Y' || vals[0] === '1');
+      } else {
+        expected = vals.indexOf(chk.value) !== -1;
+      }
+      if (!!chk.checked !== expected) {
+        return { status: 'needs_manual',
+                 message: 'флажок не подтвердился чтением — проверьте вручную' };
+      }
+    }
     return { status: 'ok', message: 'применено ✓' };
   }
 
@@ -1740,7 +1781,9 @@
     var item = row.item;
     var fieldId = item.field_id;
     // Final lock gate: never write a locked field, whatever the plan says.
-    if (isLocked(fieldId, row.label)) {
+    // The mod-master path threads row.lockExempt through (F1); the pipeline
+    // path leaves it undefined, so its behavior is unchanged.
+    if (isLocked(fieldId, row.label, row.lockExempt)) {
       done({ status: 'needs_manual',
              message: 'заблокировано (роботу не менять) — пропущено' });
       return;
@@ -2057,8 +2100,965 @@
     } catch (e) { /* launcher is nice-to-have; menu command remains */ }
   }
 
+  // ==== Modification Master pilot (v1.3.1, additive) ====
+  // Fills "modification" cards (one per size) from a stored parent series
+  // table + a stored ready-mod description template. Local only: series and
+  // template live in this browser's localStorage, nothing is sent anywhere.
+  // Reuses the Stage-5 overlay styling, verdict mapping and per-type writers
+  // (applyOneField incl. the BXHtmlEditor path).
+  // Automation scope (owner decision): PROP[104] articul, PROP[798] size,
+  // PROP[802] checkbox, DETAIL_TEXT only. NAME and linking (PROP[14]) are
+  // filled by hand — the preview carries only a one-line note saying so.
+  // No apply_result is sent to the bridge (pilot stays local-only).
+  // NEVER touched here: NAME, PROP[14], PROP[256], PROP[32]/[266]/[33]/
+  // [47]/[28]/[644].
+
+  var MODM_PREFIX = 'bcf5modmaster:';
+  // (d) Configurable-by-nature prop ids live here, not baked in below.
+  var MODM_FIELDS = { ARTICLE: '104', SIZE: '798', FLAG: '802' };
+  var MODM_ARTICLE_RE = /^\d{4,7}$/;
+  var MODM_NUMERIC_RE = /^\d+$/;
+
+  function modmGet(key) {
+    try {
+      var raw = window.localStorage.getItem(MODM_PREFIX + key);
+      if (raw === null || raw === undefined) { return null; }
+      return JSON.parse(raw);
+    } catch (e) {
+      warn('mod-master: storage read failed for ' + key + ', starting fresh:', e);
+      return null;
+    }
+  }
+
+  function modmSet(key, value) {
+    try {
+      window.localStorage.setItem(MODM_PREFIX + key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      warn('mod-master: storage write failed for ' + key + ':', e);
+      return false;
+    }
+  }
+
+  function modmDelPrefix() {
+    // Full reset of the pilot memory (with confirm at the call site).
+    try {
+      var drop = [];
+      for (var i = 0; i < window.localStorage.length; i++) {
+        var k = window.localStorage.key(i);
+        if (k && k.indexOf(MODM_PREFIX) === 0) { drop.push(k); }
+      }
+      for (var j = 0; j < drop.length; j++) {
+        window.localStorage.removeItem(drop[j]);
+      }
+      return drop.length;
+    } catch (e) {
+      warn('mod-master: reset failed:', e);
+      return -1;
+    }
+  }
+
+  function modmSeriesKey(parentId) { return 'series:' + parentId; }
+  function modmTemplateKey(parentId) { return 'template:' + parentId; }
+
+  function modmValidSeries(s) {
+    if (!s || !MODM_NUMERIC_RE.test(String(s.parentId || ''))) { return false; }
+    if (Object.prototype.toString.call(s.sizes) !== '[object Array]' ||
+        !s.sizes.length) { return false; }
+    for (var i = 0; i < s.sizes.length; i++) {
+      var r = s.sizes[i];
+      if (!r || !MODM_ARTICLE_RE.test(String(r.article || '')) ||
+          !String(r.sizeD || '').trim()) { return false; }
+    }
+    return true;
+  }
+
+  function modmValidTemplate(t) {
+    // F3: NAME-gating dropped — only the description template, its size
+    // anchor (PROP[798]), and the parent link are required.
+    if (!t || !MODM_NUMERIC_RE.test(String(t.parentId || ''))) { return false; }
+    if (!t.descTemplate || String(t.descTemplate).indexOf('<') === -1) { return false; }
+    if (!String(t.templateSizeD || '').trim()) { return false; }
+    return true;
+  }
+
+  function modmDecodeEntities(s) {
+    // The DETAIL_TEXT textarea normally hands us decoded HTML already, but
+    // tolerate entity-encoded content just in case.
+    if (String(s).indexOf('&lt;') === -1 && String(s).indexOf('&amp;') === -1) {
+      return String(s);
+    }
+    try {
+      var ta = document.createElement('textarea');
+      ta.innerHTML = String(s);
+      return ta.value;
+    } catch (e) {
+      return String(s);
+    }
+  }
+
+  function modmNormKey(s) {
+    return String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+      .replace(/\u00a0/g, ' ').trim().toLowerCase();
+  }
+
+  // Parent notation (Latin M/x, dot decimals, plus) -> mod notation
+  // (Cyrillic \u041C/\u0445, comma decimals, slash): "2.0 x 20" -> "2,0\u044520",
+  // "M6 x 20" -> "\u041C6\u044520", "M8+M10" -> "\u041C8/\u041C10".
+  // Plain numbers ("160", "1,0") pass through unchanged.
+  function modmConvertNotation(raw) {
+    var s = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!s) { return ''; }
+    s = s.replace(/\./g, ',');
+    s = s.replace(/M/g, '\u041C'); // Latin M -> Cyrillic \u041C
+    s = s.replace(/\s*[xX\u0445\u0425]\s*/g, '\u0445'); // any x -> Cyrillic \u0445
+    s = s.replace(/\s*\+\s*/g, '/');
+    s = s.replace(/\s*\/\s*/g, '/');
+    return s;
+  }
+
+  // Parse the parent DETAIL_TEXT size table into rows. Column mapping goes
+  // by header text (order-tolerant); returns { rows, skipped, skippedDetails }.
+  // F6: skipped rows carry per-row diagnostics (sheet row number + reason).
+  function modmParseParentSizes(detailHtml) {
+    var out = [];
+    var skipped = 0;
+    var skippedDetails = [];
+    var holder = null;
+    try {
+      holder = document.createElement('div');
+      holder.innerHTML = modmDecodeEntities(detailHtml);
+    } catch (e) {
+      return { rows: out, skipped: 0, skippedDetails: [] };
+    }
+    var tables = holder.querySelectorAll('table');
+    var sizeTable = null;
+    for (var t = 0; t < tables.length; t++) {
+      var headCells = tables[t].querySelectorAll('tr');
+      if (!headCells.length) { continue; }
+      var headText = modmNormKey(headCells[0].textContent);
+      if (headText.indexOf('\u0430\u0440\u0442\u0438\u043a\u0443\u043b') !== -1 &&
+          headText.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440 \u0442\u0440\u0443\u0431\u044b') !== -1) {
+        sizeTable = tables[t];
+        break;
+      }
+    }
+    if (!sizeTable) { return { rows: out, skipped: 0, skippedDetails: [] }; }
+    // Map column indexes from the header row.
+    var headerCells = sizeTable.querySelectorAll('tr')[0]
+      .querySelectorAll('td, th');
+    var col = { article: -1, type: -1, inch: -1, sizeD: -1, sxb: -1,
+                nut: -1, thread: -1, b: -1, h: -1, z: -1, load: -1 };
+    for (var c = 0; c < headerCells.length; c++) {
+      var h = modmNormKey(headerCells[c].textContent);
+      if (h.indexOf('\u0430\u0440\u0442\u0438\u043a\u0443\u043b') !== -1) { col.article = c; }
+      else if (h === '\u0442\u0438\u043f') { col.type = c; }
+      else if (h === '\u0440\u0430\u0437\u043c\u0435\u0440') { col.inch = c; }
+      else if (h.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440 \u0442\u0440\u0443\u0431\u044b') !== -1) { col.sizeD = c; }
+      else if (h.replace(/\s/g, '').indexOf('sxb') !== -1) { col.sxb = c; }
+      else if (h.indexOf('\u0440\u0435\u0437\u044c\u0431') !== -1) { col.thread = c; }
+      else if (h.indexOf('\u0433\u0430\u0439\u043a') !== -1) { col.nut = c; }
+      else if (h.indexOf('\u0448\u0438\u0440\u0438\u043d\u0430') !== -1) { col.b = c; }
+      else if (h.indexOf('\u0432\u044b\u0441\u043e\u0442\u0430') !== -1) {
+        // "\u0432\u044b\u0441\u043e\u0442\u0430 h" vs "\u0432\u044b\u0441\u043e\u0442\u0430 z": tell apart
+        // by the trailing letter.
+        if (/h\b/.test(h)) { col.h = c; }
+        else if (/z\b/.test(h)) { col.z = c; }
+      }
+      else if (h.indexOf('\u043d\u0430\u0433\u0440\u0443\u0437\u043a') !== -1) { col.load = c; }
+    }
+    // Fallback for the H/Z ambiguity (bold letters may vanish in some
+    // normalizations): assign by position 8/9 when headers are unmapped.
+    if (col.h === -1 || col.z === -1) {
+      if (headerCells.length >= 11) {
+        if (col.h === -1) { col.h = 8; }
+        if (col.z === -1) { col.z = 9; }
+      }
+    }
+    var trs = sizeTable.querySelectorAll('tr');
+    function cellText(tr, idx) {
+      if (idx < 0) { return ''; }
+      var tds = tr.querySelectorAll('td, th');
+      if (idx >= tds.length) { return ''; }
+      return String(tds[idx].textContent || '').replace(/\s+/g, ' ').trim();
+    }
+    for (var r = 1; r < trs.length; r++) {
+      var article = cellText(trs[r], col.article);
+      if (!article) {
+        skipped++;
+        skippedDetails.push({ row: r + 1, reason: 'пустой артикул', article: '' });
+        continue;
+      }
+      if (!MODM_ARTICLE_RE.test(article)) {
+        skipped++;
+        skippedDetails.push({ row: r + 1, reason: 'артикул не 4–7 цифр', article: article });
+        continue;
+      }
+      out.push({
+        article: article,
+        type: cellText(trs[r], col.type),
+        inch: cellText(trs[r], col.inch),
+        sizeD: cellText(trs[r], col.sizeD),
+        sxbRaw: cellText(trs[r], col.sxb),
+        nutRaw: cellText(trs[r], col.nut),
+        threadRaw: cellText(trs[r], col.thread),
+        widthB: cellText(trs[r], col.b),
+        heightH: cellText(trs[r], col.h),
+        zRaw: cellText(trs[r], col.z),
+        loadRaw: cellText(trs[r], col.load)
+      });
+    }
+    return { rows: out, skipped: skipped, skippedDetails: skippedDetails };
+  }
+
+  // Resolve the live input inside tr#tr_PROPERTY_<pid>: walks the row (never
+  // the cosmetic layout), skips template clones. kind 'text'|'checkbox'.
+  function modmPropInput(pid, kind) {
+    var row = null;
+    try { row = document.getElementById('tr_PROPERTY_' + pid); } catch (e) {}
+    if (!row) { return null; }
+    var inputs = row.querySelectorAll('input');
+    for (var i = 0; i < inputs.length; i++) {
+      var el = inputs[i];
+      if (isTemplateNode(el)) { continue; }
+      var type = String(el.type || 'text').toLowerCase();
+      if (kind === 'checkbox') {
+        if (type === 'checkbox') { return el; }
+        continue;
+      }
+      if (type === 'text' || type === 'search' || type === '') { return el; }
+    }
+    return null;
+  }
+
+  function modmDetailTextarea() {
+    var ta = null;
+    try { ta = document.getElementById('bxed_DETAIL_TEXT'); } catch (e) {}
+    if (ta && (ta.tagName || '').toLowerCase() === 'textarea') { return ta; }
+    var els = findFieldElements('DETAIL_TEXT');
+    for (var i = 0; i < els.length; i++) {
+      if ((els[i].tagName || '').toLowerCase() === 'textarea') { return els[i]; }
+    }
+    return null;
+  }
+
+  function modmCurrentName() {
+    try {
+      var el = document.querySelector('input[name="NAME"]');
+      if (el && !isTemplateNode(el)) { return el.value || ''; }
+    } catch (e) {}
+    return '';
+  }
+
+  // ---- Panel UI ----
+
+  function modmPanel() { return document.getElementById('bcf5mm-panel'); }
+  function modmStatusEl() { return document.getElementById('bcf5mm-status'); }
+
+  function modmStatus(text, isError) {
+    var el = modmStatusEl();
+    if (!el) { toast(text, !!isError && isError !== 'warn'); return; }
+    el.textContent = text;
+    // F3: 'warn' renders amber (non-blocking warning, e.g. sizeMissing).
+    var style = 'background:#f2faf2;color:#0b5d1e;border:1px solid #4caf50;';
+    if (isError === 'warn') {
+      style = 'background:#fff8e1;color:#8a5a00;border:1px solid #e69500;';
+    } else if (isError) {
+      style = 'background:#fdecea;color:#a4262c;border:1px solid #c00;';
+    }
+    el.style.cssText = 'margin-top:6px;padding:6px 8px;font:12px Tahoma,sans-serif;' +
+      'border-radius:4px;' + style;
+  }
+
+  function modmLastParentId() {
+    var ptr = modmGet('last');
+    if (ptr && MODM_NUMERIC_RE.test(String(ptr.parentId || ''))) {
+      return String(ptr.parentId);
+    }
+    return null;
+  }
+
+  function modmListStoredSeries() {
+    // All valid series currently in memory (for the >1-series chooser).
+    var found = [];
+    try {
+      for (var i = 0; i < window.localStorage.length; i++) {
+        var k = window.localStorage.key(i);
+        if (!k || k.indexOf(MODM_PREFIX + 'series:') !== 0) { continue; }
+        var s = modmGet(k.slice(MODM_PREFIX.length));
+        if (modmValidSeries(s)) {
+          found.push({ parentId: String(s.parentId),
+                       parentName: String(s.parentName || ''),
+                       count: s.sizes.length });
+        }
+      }
+    } catch (e) { /* best-effort list */ }
+    return found;
+  }
+
+  function modmRefreshInfo() {
+    var info = document.getElementById('bcf5mm-info');
+    var sel = document.getElementById('bcf5mm-size');
+    if (!info) { return; }
+    var pid = modmLastParentId();
+    var series = pid ? modmGet(modmSeriesKey(pid)) : null;
+    var tpl = pid ? modmGet(modmTemplateKey(pid)) : null;
+    if (!pid || (!modmValidSeries(series) && !modmValidTemplate(tpl))) {
+      info.textContent = 'Память пуста: сначала откройте карточку родителя ' +
+        'и нажмите «Запомнить данные серии», затем готовую модификацию — ' +
+        '«Запомнить шаблон описания».';
+      if (sel) { sel.innerHTML = ''; }
+      return;
+    }
+    // F4: the picker always shows WHICH parent series is active, plus the
+    // wrong-series guard.
+    var seriesLine = 'Серия: ' + (series.parentName || '(без названия)') +
+      ' (ID ' + pid + ')';
+    var parts = [];
+    if (modmValidSeries(series)) { parts.push('размеров: ' + series.sizes.length); }
+    else { parts.push('серия НЕ записана'); }
+    if (modmValidTemplate(tpl)) {
+      parts.push('шаблон: размер ' + tpl.templateSizeD);
+      if (tpl.sizeMissing) { parts.push('NAME без размера'); }
+    } else { parts.push('шаблон НЕ записан'); }
+    info.innerHTML = escHtml(seriesLine) + '<br>' +
+      escHtml(parts.join(' · ')) + '<br>' +
+      '<span style="color:#8a5a00;">Не ваша карточка? Нажмите ' +
+      '«Сбросить память серии».</span>';
+    if (sel) {
+      sel.innerHTML = '';
+      // F4: explicit choice — placeholder first, no silent default.
+      var ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = '— выберите размер —';
+      sel.appendChild(ph);
+      if (modmValidSeries(series)) {
+        for (var i = 0; i < series.sizes.length; i++) {
+          var r = series.sizes[i];
+          var opt = document.createElement('option');
+          opt.value = r.article;
+          opt.textContent = r.sizeD + ' — артикул ' + r.article;
+          sel.appendChild(opt);
+        }
+      }
+    }
+  }
+
+  function ensureModMasterUI() {
+    try {
+      if (document.getElementById('bcf5mm-launch')) { return; }
+      var b = document.createElement('input');
+      b.id = 'bcf5mm-launch';
+      b.type = 'button';
+      b.value = 'Модификации';
+      b.title = 'Modification Master (пилот): серия родителя → шаблон → карточки модификаций';
+      b.style.cssText = 'position:fixed;left:16px;bottom:60px;z-index:2147483645;' +
+        'padding:8px 16px;font:13px Tahoma,sans-serif;cursor:pointer;' +
+        'background:#fff;border:2px solid #6a1b9a;border-radius:6px;color:#6a1b9a;' +
+        'box-shadow:0 2px 10px rgba(0,0,0,.3);';
+      b.onclick = function () {
+        var p = modmPanel();
+        if (!p) { modmBuildPanel(); p = modmPanel(); }
+        if (!p) { return; }
+        p.style.display = (p.style.display === 'none' || !p.style.display)
+          ? '' : 'none';
+        if (p.style.display !== 'none') { modmRefreshInfo(); }
+      };
+      document.body.appendChild(b);
+    } catch (e) { /* panel is nice-to-have; core flow remains */ }
+  }
+
+  function modmBuildPanel() {
+    try {
+      var p = document.createElement('div');
+      p.id = 'bcf5mm-panel';
+      p.style.cssText = 'position:fixed;left:16px;bottom:110px;z-index:2147483645;' +
+        'width:400px;max-width:92vw;max-height:70vh;overflow:auto;' +
+        'background:#fff;border:2px solid #6a1b9a;border-radius:8px;' +
+        'box-shadow:0 2px 14px rgba(0,0,0,.35);padding:10px 12px;' +
+        'font:13px Tahoma,Verdana,Arial,sans-serif;color:#1a1a1a;display:none;';
+      p.innerHTML =
+        '<div style="font-weight:bold;margin-bottom:4px;">Модификации (пилот) ' +
+        '<span id="bcf5mm-close" title="Закрыть" style="float:right;cursor:pointer;' +
+        'border:1px solid #aeb6bd;background:#eef1f3;border-radius:4px;' +
+        'padding:0 8px;">✕</span></div>' +
+        '<div id="bcf5mm-info" style="font-size:12px;color:#555;margin-bottom:6px;"></div>' +
+        '<div style="margin-bottom:6px;">' +
+        '<input type="button" id="bcf5mm-remember-series" value="Запомнить данные серии" ' +
+        'title="На карточке РОДИТЕЛЯ: читает ID, NAME и таблицу размеров из DETAIL_TEXT"> ' +
+        '<input type="button" id="bcf5mm-remember-tpl" value="Запомнить шаблон описания" ' +
+        'title="На ГОТОВОЙ модификации: читает DETAIL_TEXT, NAME, PROP[14] и PROP[798]">' +
+        '</div>' +
+        '<div style="margin-bottom:6px;"><label>Размер для заполнения: ' +
+        '<select id="bcf5mm-size" style="max-width:230px;"></select></label><br>' +
+        '<input type="button" id="bcf5mm-fill" value="Заполнить как модификацию" ' +
+        'title="На карточке модификации: превью + применение" style="margin-top:4px;"></div>' +
+        '<div><input type="button" id="bcf5mm-reset" value="Сбросить память серии"></div>' +
+        '<div id="bcf5mm-status" style="margin-top:6px;font-size:12px;"></div>';
+      document.body.appendChild(p);
+      document.getElementById('bcf5mm-close').onclick = function () {
+        p.style.display = 'none';
+      };
+      document.getElementById('bcf5mm-remember-series').onclick = function () {
+        modmRememberSeries();
+      };
+      document.getElementById('bcf5mm-remember-tpl').onclick = function () {
+        modmRememberTemplate();
+      };
+      document.getElementById('bcf5mm-fill').onclick = function () {
+        modmFillAsMod();
+      };
+      document.getElementById('bcf5mm-reset').onclick = function () {
+        try {
+          if (!confirm('Сбросить всю память серии (размеры + шаблон)?')) { return; }
+        } catch (e) { return; }
+        var n = modmDelPrefix();
+        modmRefreshInfo();
+        modmStatus(n >= 0 ? 'Память серии сброшена (ключей: ' + n + ').'
+                          : 'Сброс не удался (см. консоль).', n < 0);
+      };
+    } catch (e) { /* panel stays unavailable */ }
+  }
+
+  // ---- Action 1: parent series snapshot ----
+
+  function modmRememberSeries() {
+    var access = checkAccess();
+    if (!access.ok) { modmStatus('Домен не в allowlist — действие запрещено.', true); return; }
+    var parentId = null;
+    try { parentId = queryParam('ID'); } catch (e) {}
+    if (!parentId || !MODM_NUMERIC_RE.test(String(parentId))) {
+      modmStatus('Не найден ID карточки в URL (?ID=...). Откройте карточку родителя.', true);
+      return;
+    }
+    var parentName = modmCurrentName();
+    if (!parentName) {
+      modmStatus('NAME пуст — на родителе должно быть общее название серии.', true);
+      return;
+    }
+    var ta = modmDetailTextarea();
+    if (!ta || !ta.value) {
+      modmStatus('DETAIL_TEXT пуст — у родителя должна быть таблица размеров.', true);
+      return;
+    }
+    var parsed = modmParseParentSizes(ta.value);
+    if (parsed.rows.length < 5) {
+      modmStatus('Таблица размеров не распознана: строк ' + parsed.rows.length +
+        ' (нужно ≥5), пропущено ' + parsed.skipped +
+        '. У родителя должна быть таблица с колонками Артикул/Диаметр/s x b/…', true);
+      warn('mod-master: parent parse got ' + parsed.rows.length + ' rows, skipped ' +
+        parsed.skipped);
+      return;
+    }
+    // F6: one bad row must not kill the series — reject only when >10% of
+    // table rows are bad; otherwise store with a per-row warning list.
+    var totalRows = parsed.rows.length + parsed.skipped;
+    if (totalRows > 0 && parsed.skipped / totalRows > 0.10) {
+      var badList = parsed.skippedDetails.slice(0, 5).map(function (d) {
+        return 'строка ' + d.row + ' (' + (d.article || d.reason) + ')';
+      }).join('; ');
+      modmStatus('Слишком много плохих строк: ' + parsed.skipped + ' из ' +
+        totalRows + ' (>10%): ' + badList +
+        (parsed.skipped > 5 ? '…' : '') + '. Проверьте таблицу родителя.', true);
+      warn('mod-master: series rejected, bad-row ratio ' +
+        parsed.skipped + '/' + totalRows);
+      return;
+    }
+    // F3: boltTail was write-only memory — dropped from the store.
+    var series = { parentId: String(parentId), parentName: parentName,
+                   sizes: parsed.rows,
+                   savedAt: new Date().toISOString() };
+    if (!modmSet(modmSeriesKey(parentId), series)) {
+      modmStatus('Не удалось записать в localStorage (см. консоль).', true);
+      return;
+    }
+    modmSet('last', { parentId: String(parentId) });
+    modmRefreshInfo();
+    var msg = 'Серия записана: ' + parsed.rows.length + ' размеров.';
+    if (parsed.skipped) {
+      var warnList = parsed.skippedDetails.slice(0, 5).map(function (d) {
+        return 'строка ' + d.row + ' (' + (d.article || d.reason) + ')';
+      }).join('; ');
+      msg += ' Пропущено строк: ' + parsed.skipped + ': ' + warnList +
+        (parsed.skipped > 5 ? '…' : '');
+      warn('mod-master: series stored with skipped rows: ' +
+        JSON.stringify(parsed.skippedDetails));
+    }
+    modmStatus(msg, parsed.skipped ? 'warn' : false);
+    toast(msg, false);
+    log('mod-master: series stored for parent ' + parentId + ': ' +
+      parsed.rows.length + ' rows.');
+  }
+
+  // ---- Action 2: ready-mod description template ----
+
+  function modmRememberTemplate() {
+    var access = checkAccess();
+    if (!access.ok) { modmStatus('Домен не в allowlist — действие запрещено.', true); return; }
+    var ta = modmDetailTextarea();
+    var descHtml = ta ? String(ta.value || '') : '';
+    if (!descHtml || descHtml.indexOf('<') === -1) {
+      modmStatus('DETAIL_TEXT пуст — откройте готовую (заполненную) модификацию.', true);
+      return;
+    }
+    var modName = modmCurrentName();
+    var p14 = modmPropInput(14, 'text');
+    var parentId = p14 ? String(p14.value || '').trim() : '';
+    if (!MODM_NUMERIC_RE.test(parentId) || parentId === '0') {
+      modmStatus('PROP[14] («Родительский элемент») пуст — укажите родителя и сохраните.', true);
+      return;
+    }
+    var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
+    var templateSizeD = p798 ? String(p798.value || '').trim() : '';
+    if (!templateSizeD) {
+      modmStatus('PROP[798] (Min-Max диаметр зажима) пуст — шаблон привязывается к размеру.', true);
+      return;
+    }
+    // F3: NAME-gating removed — store even when NAME lacks the size token
+    // (NAME stays manual-only and is never written by the filler, so the
+    // missing token affects nothing). Flag it for an honest amber warning.
+    var sizeMissing = !modName || String(modName).indexOf(templateSizeD) === -1;
+    var tpl = { parentId: parentId,
+                templateSizeD: templateSizeD,
+                sizeMissing: sizeMissing,
+                descTemplate: descHtml,
+                savedAt: new Date().toISOString() };
+    if (!modmSet(modmTemplateKey(parentId), tpl)) {
+      modmStatus('Не удалось записать в localStorage (см. консоль).', true);
+      return;
+    }
+    modmSet('last', { parentId: parentId });
+    modmRefreshInfo();
+    var msg = 'Шаблон записан: родитель ' + parentId + ', размер ' +
+      templateSizeD + '.';
+    if (sizeMissing) {
+      msg += ' NAME без размера — название заполните вручную (на заливку не влияет).';
+      warn('mod-master: template stored with sizeMissing (NAME lacks "' +
+        templateSizeD + '").');
+    }
+    modmStatus(msg, sizeMissing ? 'warn' : false);
+    toast(msg, false);
+    log('mod-master: template stored for parent ' + parentId + ' (size ' +
+      templateSizeD + (sizeMissing ? ', sizeMissing' : '') + ').');
+  }
+
+  // ---- Action 3: fill current card as a modification ----
+
+  function modmResolveStore() {
+    // Which parent series/template applies here: prefer the live PROP[14]
+    // value (read-only; never written), fall back to the last remembered
+    // parent. F4: with an empty PROP[14] and >1 stored series, never guess
+    // silently — return a chooser instead.
+    var pid = null;
+    var fromP14 = false;
+    try {
+      var p14 = modmPropInput(14, 'text');
+      var v = p14 ? String(p14.value || '').trim() : '';
+      if (MODM_NUMERIC_RE.test(v) && v !== '0') { pid = v; fromP14 = true; }
+    } catch (e) {}
+    if (!pid) {
+      var all = modmListStoredSeries();
+      if (all.length > 1) { return { chooseSeries: all }; }
+      pid = modmLastParentId();
+    }
+    if (!pid) { return { error: 'Нет запомненной серии. Сначала на карточке родителя нажмите «Запомнить данные серии», на готовой модификации — «Запомнить шаблон описания».' }; }
+    var series = modmGet(modmSeriesKey(pid));
+    var tpl = modmGet(modmTemplateKey(pid));
+    if (!modmValidSeries(series)) {
+      return { error: 'Серия родителя ' + pid + ' не записана или повреждена. Откройте карточку родителя и нажмите «Запомнить данные серии».' };
+    }
+    if (!modmValidTemplate(tpl)) {
+      return { error: 'Шаблон описания для родителя ' + pid + ' не записан. Откройте готовую модификацию и нажмите «Запомнить шаблон описания».' };
+    }
+    return { parentId: pid, series: series, tpl: tpl, fromP14: fromP14 };
+  }
+
+  function modmBuildDesc(tpl, row) {
+    var holder = null;
+    try {
+      holder = document.createElement('div');
+      holder.innerHTML = tpl.descTemplate;
+    } catch (e) {
+      return { html: null, sizeSwapped: false };
+    }
+    var oldSize = String(tpl.templateSizeD || '');
+    var newSize = String(row.sizeD || '');
+    // (i) First-sentence size: replace inside the first paragraph only.
+    var firstP = holder.querySelector('p');
+    if (firstP && oldSize && newSize) {
+      var ph = firstP.innerHTML.split(oldSize).join(newSize);
+      try { firstP.innerHTML = ph; } catch (e) {}
+    }
+    // F5: verify the replacement actually happened — the chosen size token
+    // must be present in the resulting HTML near the first <p>.
+    var sizeSwapped = false;
+    try {
+      if (firstP && newSize && firstP.innerHTML.indexOf(newSize) !== -1) {
+        sizeSwapped = true;
+      } else if (firstP && newSize) {
+        var fullNow = holder.innerHTML;
+        var anchor = '';
+        try { anchor = firstP.outerHTML.slice(0, 120); } catch (e) {}
+        var at = anchor ? fullNow.indexOf(anchor) : -1;
+        var near = at !== -1
+          ? fullNow.slice(Math.max(0, at - 500), at + 2000)
+          : fullNow.slice(0, 2000);
+        if (near.indexOf(newSize) !== -1) { sizeSwapped = true; }
+      }
+    } catch (e) { /* sizeSwapped stays false -> honest manual */ }
+    // (ii) Vertical "Размеры" table: match key cells, set value cells.
+    var trs = holder.querySelectorAll('tr');
+    var want = {
+      d: newSize,
+      sxb: modmConvertNotation(row.sxbRaw),
+      nut: modmConvertNotation(row.nutRaw),
+      thread: modmConvertNotation(row.threadRaw),
+      b: modmConvertNotation(row.widthB),
+      h: modmConvertNotation(row.heightH),
+      z: modmConvertNotation(row.zRaw),
+      load: modmConvertNotation(row.loadRaw)
+    };
+    for (var i = 0; i < trs.length; i++) {
+      var tds = trs[i].querySelectorAll('td, th');
+      if (tds.length < 2) { continue; }
+      var key = modmNormKey(tds[0].textContent);
+      var val = null;
+      if (key === '\u0440\u0430\u0437\u043c\u0435\u0440' || key === 'размер,') {
+        // Nit (b): the vertical table's own «Размер» row carries a '-' —
+        // replace it with the size + ' мм'. Anything else named Размер
+        // (e.g. an inch-size row) is left untouched.
+        var cur = '';
+        try { cur = modmNormKey(tds[1].textContent); } catch (e) {}
+        if ((cur === '-' || cur === '' || cur === '—') && newSize) {
+          try { tds[1].textContent = newSize + ' мм'; } catch (e) {}
+        }
+        continue;
+      }
+      else if (key.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440 \u0442\u0440\u0443\u0431\u044b') !== -1) { val = want.d; }
+      else if (key.replace(/\s/g, '').indexOf('sxb') !== -1) { val = want.sxb; }
+      else if (key.indexOf('\u0440\u0435\u0437\u044c\u0431') !== -1) { val = want.thread; }
+      else if (key.indexOf('\u0433\u0430\u0439\u043a') !== -1) { val = want.nut; }
+      else if (key.indexOf('\u0448\u0438\u0440\u0438\u043d\u0430') !== -1) { val = want.b; }
+      else if (key.indexOf('\u0432\u044b\u0441\u043e\u0442\u0430') !== -1) {
+        if (/h\b/.test(key)) { val = want.h; }
+        else if (/z\b/.test(key)) { val = want.z; }
+        else { continue; }
+      }
+      else if (key.indexOf('\u043d\u0430\u0433\u0440\u0443\u0437\u043a') !== -1) { val = want.load; }
+      else { continue; }
+      if (val !== null && val !== '') {
+        try { tds[1].textContent = val; } catch (e) {}
+      }
+    }
+    return { html: holder.innerHTML, sizeSwapped: sizeSwapped };
+  }
+
+  function modmRenderSeriesChooser(list) {
+    // F4: explicit series choice — one button per stored series; the pick
+    // becomes 'last' and the fill retries. No silent default.
+    var el = modmStatusEl();
+    if (!el) {
+      toast('В памяти несколько серий — откройте панель «Модификации» для выбора.', true);
+      return;
+    }
+    el.innerHTML = '';
+    var hint = document.createElement('div');
+    hint.style.cssText = 'margin-bottom:4px;font-weight:bold;';
+    hint.textContent = 'В памяти несколько серий, PROP[14] пуст — выберите серию:';
+    el.appendChild(hint);
+    el.style.cssText = 'margin-top:6px;padding:6px 8px;font:12px Tahoma,sans-serif;' +
+      'border-radius:4px;background:#fff8e1;color:#8a5a00;border:1px solid #e69500;';
+    for (var i = 0; i < list.length; i++) {
+      (function (entry) {
+        var b = document.createElement('input');
+        b.type = 'button';
+        b.value = (entry.parentName || '(без названия)') + ' (ID ' +
+          entry.parentId + ', ' + entry.count + ')';
+        b.style.cssText = 'margin:2px 4px 2px 0;';
+        b.onclick = function () {
+          modmSet('last', { parentId: entry.parentId });
+          modmRefreshInfo();
+          modmFillAsMod();
+        };
+        el.appendChild(b);
+      })(list[i]);
+    }
+    log('mod-master: choose-series dialog shown (' + list.length + ' series).');
+  }
+
+  function modmFillAsMod() {
+    var access = checkAccess();
+    if (!access.ok) { modmStatus('Домен не в allowlist — действие запрещено.', true); return; }
+    // F4: the fill runs only on a real mod card — its URL must carry an ID.
+    var pageId = null;
+    try { pageId = queryParam('ID'); } catch (e) {}
+    if (!pageId || !MODM_NUMERIC_RE.test(String(pageId))) {
+      modmStatus('Откройте карточку модификации (в URL должен быть ?ID=...).', true);
+      return;
+    }
+    var st = modmResolveStore();
+    if (st.chooseSeries) {
+      modmRenderSeriesChooser(st.chooseSeries);
+      return;
+    }
+    if (st.error) {
+      modmStatus(st.error, true);
+      toast(st.error, true);
+      return;
+    }
+    var sel = document.getElementById('bcf5mm-size');
+    // F4: explicit choice only — no silent default, no single-size auto-pick.
+    var article = sel && sel.value ? String(sel.value) : null;
+    var row = null;
+    for (var i = 0; i < st.series.sizes.length; i++) {
+      if (String(st.series.sizes[i].article) === String(article)) {
+        row = st.series.sizes[i];
+        break;
+      }
+    }
+    if (!row) {
+      modmStatus('Выберите размер в списке (панель «Модификации»).', true);
+      return;
+    }
+    openOverlayShell(String(pageId));
+    // Retitle the shared shell: this is a mod-master preview, not a bridge plan.
+    try {
+      var head = document.getElementById('bcf5-head');
+      if (head) {
+        head.innerHTML = 'Модификация ' + escHtml(row.sizeD) +
+          ' <small>артикул ' + escHtml(row.article) +
+          ' · родитель ' + escHtml(st.parentId) + '</small>' +
+          '<span id="bcf5-close" title="Закрыть">✕</span>';
+        document.getElementById('bcf5-close').onclick = function () {
+          closeOverlay();
+        };
+      }
+    } catch (e) {}
+    var rows = modmBuildRows(st, row);
+    modmRenderRows(rows, String(pageId), row);
+    try {
+      var retry = document.getElementById('bcf5-retry');
+      if (retry) {
+        retry.onclick = function () { modmFillAsMod(); };
+      }
+    } catch (e) {}
+  }
+
+  function modmBuildRows(st, row) {
+    var rows = [];
+    var built = modmBuildDesc(st.tpl, row);
+    var newDesc = built && built.html ? built.html : null;
+    var sizeSwapFailed = !built || !built.sizeSwapped;
+    // PROP[104] article. F1: this row carries lockExempt — the 'Артикул'
+    // label is LOCKED for the pipeline path, but the mod-master fill is an
+    // explicit owner-scope action, so the lock gate is skipped for this row
+    // only (threaded through modmApplyOneField -> applyOneField).
+    var p104 = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
+    var fid104 = p104 ? p104.getAttribute('name') : 'PROP[' + MODM_FIELDS.ARTICLE + ']';
+    rows.push({
+      lockExempt: true,
+      missingEl: !p104,
+      item: { field_id: fid104,
+              label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', value: row.article,
+              confidence: 1, needs_manual_review: !p104,
+              note: p104 ? '' : 'строка PROP[' + MODM_FIELDS.ARTICLE + '] не найдена в форме' },
+      snapField: { field_id: fid104,
+                   label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', type: 'text',
+                   value: p104 ? p104.value : '' }
+    });
+    // PROP[798] clamp diameter.
+    var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
+    var fid798 = p798 ? p798.getAttribute('name') : 'PROP[' + MODM_FIELDS.SIZE + ']';
+    rows.push({
+      missingEl: !p798,
+      item: { field_id: fid798,
+              label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', value: row.sizeD,
+              confidence: 1, needs_manual_review: !p798,
+              note: p798 ? '' : 'строка PROP[' + MODM_FIELDS.SIZE + '] не найдена в форме' },
+      snapField: { field_id: fid798,
+                   label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', type: 'text',
+                   value: p798 ? p798.value : '' }
+    });
+    // PROP[802] checkbox -> Y.
+    var p802 = modmPropInput(MODM_FIELDS.FLAG, 'checkbox');
+    var fid802 = p802 ? p802.getAttribute('name') : 'PROP[' + MODM_FIELDS.FLAG + ']';
+    rows.push({
+      missingEl: !p802,
+      item: { field_id: fid802,
+              label: 'Флажок модификации (PROP[' + MODM_FIELDS.FLAG + '])', value: 'Y',
+              confidence: 1, needs_manual_review: !p802,
+              note: p802 ? '' : 'строка PROP[' + MODM_FIELDS.FLAG + '] не найдена в форме' },
+      snapField: { field_id: fid802,
+                   label: 'Флажок модификации (PROP[' + MODM_FIELDS.FLAG + '])',
+                   type: 'checkbox', value: p802 ? !!p802.checked : false }
+    });
+    // DETAIL_TEXT via the BXHtmlEditor path.
+    var curDescLen = 0;
+    try {
+      var curTa = modmDetailTextarea();
+      curDescLen = curTa && curTa.value ? curTa.value.length : 0;
+    } catch (e) {}
+    // F5: an unverified first-paragraph size swap is honest needs_manual.
+    var descNeedsManual = !newDesc || sizeSwapFailed;
+    rows.push({
+      sizeSwapFailed: sizeSwapFailed,
+      missingEl: !newDesc,
+      item: { field_id: 'DETAIL_TEXT', label: 'Описание (DETAIL_TEXT)',
+              value: newDesc || '', confidence: newDesc && !sizeSwapFailed ? 1 : 0,
+              needs_manual_review: descNeedsManual,
+              note: !newDesc ? 'не удалось построить описание'
+                : sizeSwapFailed
+                  ? 'не удалось заменить размер в первом предложении — проверьте вручную'
+                  : 'описание по шаблону, размер ' + row.sizeD },
+      snapField: { field_id: 'DETAIL_TEXT', label: 'Описание (DETAIL_TEXT)',
+                   type: 'textarea',
+                   value: curDescLen ? '(заполнено, ' + curDescLen + ' симв.)' : '' }
+    });
+    // Checkbox defaults: checked unless manual review is required.
+    for (var k = 0; k < rows.length; k++) {
+      rows[k].checked = !rows[k].item.needs_manual_review &&
+        coerceConfidence(rows[k].item.confidence) >= FILL_CONFIDENCE_THRESHOLD;
+      rows[k].label = rows[k].item.label;
+      rows[k].conf = coerceConfidence(rows[k].item.confidence);
+    }
+    return rows;
+  }
+
+  function modmRenderRows(rows, cardId, row) {
+    var box = document.getElementById('bcf5-rows');
+    if (!box) { return; }
+    var html = '';
+    for (var r = 0; r < rows.length; r++) {
+      var it = rows[r].item;
+      var curRaw = rows[r].snapField ? rows[r].snapField.value : '(нет в снимке)';
+      var review = it.needs_manual_review
+        ? '<span class="bcf5-badge bcf5-review">ручная проверка</span>' : '';
+      var proposed = (it.field_id === 'DETAIL_TEXT')
+        ? '(HTML по шаблону, размер ' + row.sizeD + ', ' +
+          String(it.value || '').length + ' симв.)'
+        : fmtProposed(it, rows[r].snapField);
+      html += '<div class="bcf5-row' +
+        (it.needs_manual_review ? ' needs-manual' : '') +
+        '" data-fid="' + escHtml(it.field_id) + '">' +
+        '<label><input type="checkbox" class="bcf5-check"' +
+        (rows[r].checked ? ' checked' : '') + '> ' +
+        '<span class="bcf5-lab">' + escHtml(rows[r].label) + '</span></label>' +
+        '<span class="bcf5-fid">' + escHtml(it.field_id) + '</span>' +
+        '<span class="bcf5-badge">ММ</span>' +
+        '<span class="bcf5-conf" title="уверенность предложения">' +
+        escHtml(String(rows[r].conf)) + '</span>' + review +
+        '<div class="bcf5-cur"><span class="bcf5-cap">Текущее значение → </span>' +
+        '<span title="' + escHtml(fmtVal(curRaw)) + '">' +
+        escHtml(shortVal(curRaw, 220)) + '</span></div>' +
+        '<div class="bcf5-prop"><span class="bcf5-cap">Предложенное → </span>' +
+        '<span title="' + escHtml(proposed) + '">' +
+        escHtml(shortVal(proposed, 400)) + '</span></div>' +
+        (it.note ? '<div class="bcf5-note">' + escHtml(it.note) + '</div>' : '') +
+        '<div class="bcf5-apply"><span class="bcf5-stat"></span></div>' +
+        '</div>';
+    }
+    box.innerHTML = html;
+    box.__bcf5rows = rows;
+    box.__bcf5card = cardId;
+    box.__bcf5cat = 'mod-master';
+    var btn = document.getElementById('bcf5-apply');
+    if (btn) {
+      btn.disabled = false;
+      btn.onclick = function () { modmApplyChecked(); };
+    }
+    overlayStatus('Модификация ' + row.sizeD + ' (артикул ' + row.article +
+      '): отметьте нужные и нажмите «Применить отмеченные». ' +
+      'Название и привязки — заполняются вручную. ' +
+      'Скрипт никогда не нажимает «Сохранить».', false);
+    log('mod-master: preview rendered for article ' + row.article);
+  }
+
+  function modmApplyOneField(row, done) {
+    if (row.missingEl) {
+      done({ status: 'manual',
+             message: 'строка не найдена в форме — заполните вручную' });
+      return;
+    }
+    // F5: even a checked box cannot override an unverified size swap.
+    if (row.sizeSwapFailed && row.item && row.item.field_id === 'DETAIL_TEXT') {
+      done({ status: 'needs_manual',
+             message: 'не удалось заменить размер в первом предложении — проверьте вручную' });
+      return;
+    }
+    // Shared writers (text / checkbox / rich-text) with their read-back
+    // verdicts. row.lockExempt (PROP[104] only) rides along into
+    // applyOneField's lock gate; the pipeline path never sets it.
+    applyOneField(row, done);
+  }
+
+  function modmApplyChecked() {
+    var box = document.getElementById('bcf5-rows');
+    if (!box || !box.__bcf5rows) { return; }
+    var rows = box.__bcf5rows;
+    var checks = box.querySelectorAll('.bcf5-check');
+    var queue = [];
+    for (var i = 0; i < rows.length && i < checks.length; i++) {
+      if (checks[i].checked && !rows[i].done) { queue.push(i); }
+    }
+    if (!queue.length) {
+      overlayStatus('Ничего не отмечено (или всё уже применено).', true);
+      return;
+    }
+    var btn = document.getElementById('bcf5-apply');
+    if (btn) { btn.disabled = true; }
+    overlayStatus('Применение: 0/' + queue.length + '…', false);
+    var pos = 0;
+    function next() {
+      if (pos >= queue.length) {
+        if (btn) { btn.disabled = false; }
+        overlayStatus('Готово: применено ' + pos + ' полей. ' +
+          'Проверьте значения в форме, затем либо уйдите БЕЗ сохранения ' +
+          '(черновой прогон), либо сохраните сами.', false);
+        return;
+      }
+      var idx = queue[pos];
+      var row = rows[idx];
+      modmApplyOneField(row, function (res) {
+        row.done = true;
+        row.result = res;
+        var rowEl = box.querySelector(
+          '[data-fid="' + cssEscape(row.item.field_id) + '"]');
+        if (rowEl) {
+          var stat = rowEl.querySelector('.bcf5-stat');
+          if (stat) {
+            stat.textContent = res.message;
+            stat.className = 'bcf5-stat ' +
+              (res.status === 'ok' ? 'ok'
+                : (res.status === 'needs_manual' || res.status === 'manual')
+                  ? 'manual' : 'fail');
+          }
+          rowEl.className += res.status === 'ok' ? ' applied-ok'
+            : (res.status === 'needs_manual' || res.status === 'manual')
+              ? ' applied-manual' : ' applied-fail';
+          var chk = rowEl.querySelector('.bcf5-check');
+          if (chk) { chk.disabled = true; }
+        }
+        if (res.status === 'ok') {
+          unsavedApplied = true;
+          markLiveField(row.item.field_id, 'ok');
+        } else if (res.status === 'needs_manual' || res.status === 'manual') {
+          markLiveField(row.item.field_id, 'manual');
+        } else {
+          markLiveField(row.item.field_id, 'fail');
+        }
+        pos++;
+        overlayStatus('Применение: ' + pos + '/' + queue.length + '…', false);
+        log('mod-master apply ' + row.item.field_id + ': ' + res.status +
+          ' — ' + res.message);
+        next();
+      });
+    }
+    next();
+  }
+
   function main() {
     registerMenuCommand();
+    ensureModMasterUI();
     var access = checkAccess();
     if (!access.ok) { return; }
     ensureLauncher();

@@ -29,6 +29,10 @@ docs/stage4-preview.html
 knowledge/corrections/report-*.txt
 knowledge/corrections/*.jsonl
 
+# Saved admin-page copies for the Modification Master pilot (unverifiable
+# chunk: full card HTML with live tokens; used for local re-parse checks).
+Родитель+модификации/
+
 # regenerable bytecode
 __pycache__/
 *.pyc
