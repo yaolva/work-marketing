@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.3
+// @version      1.3.4
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,13 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.4 changelog (parent-common fields 32/266/33/47): harvest captures
+// the 4 "common" series props from the parent card into series.common
+// ({pid: {value, text}}; empty parent prop → value:null + amber per-prop
+// line, harvest still succeeds); the fill plan ALWAYS offers all four rows
+// (pre-checked only when the mod's current value is empty, «уже заполнен»
+// note otherwise; element-links via the existing shared layout-(b) path,
+// selects via applySelect); MODM_FIELDS extended with named constants.
 // v1.3.3 changelog (template-without-series crash + empty-sizeD rule + honest unchecked verdicts): modmRefreshInfo shows template-without-series as a normal state (series line falls back to 'Серия: не записана'), refresh calls guarded with honest red status; parser drops empty-sizeD rows into skippedDetails («нет диаметра», counted in the 10% gate), validator no longer separately rejects them; applyCheckable generic branch reports needs_manual when the value fits no box and nothing is checked; first-paragraph swap verification requires the NEW size in the first <p> (no-op is failure); dead fromP14 dropped.
 // v1.3.2 changelog (review fixes F1-F6 + nits): mod-master PROP[104] rows
 // carry lockExempt (pipeline lock semantics unchanged); template harvest no
@@ -473,7 +480,7 @@
       box.textContent = MARKER + ' ' + text;
       box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;' +
         'max-width:420px;padding:10px 14px;font:13px sans-serif;color:#fff;' +
-        'background:' + (isError ? '#a4262c' : '#2e7d32') + ';border-radius:8px;' +
+        'background:' + (isError === 'warn' ? '#b26a00' : (isError ? '#a4262c' : '#2e7d32')) + ';border-radius:8px;' +
         'box-shadow:0 2px 10px rgba(0,0,0,.4);opacity:.96;';
       document.body.appendChild(box);
       setTimeout(function () { try { box.remove(); } catch (e) {} }, 6000);
@@ -2139,15 +2146,31 @@
   // Reuses the Stage-5 overlay styling, verdict mapping and per-type writers
   // (applyOneField incl. the BXHtmlEditor path).
   // Automation scope (owner decision): PROP[104] articul, PROP[798] size,
-  // PROP[802] checkbox, DETAIL_TEXT only. NAME and linking (PROP[14]) are
-  // filled by hand — the preview carries only a one-line note saying so.
+  // PROP[802] checkbox, DETAIL_TEXT, plus the parent-common series fields
+  // PROP[32] (brand), PROP[266] (clamp type), PROP[33] (unit), PROP[47]
+  // (material) — harvested from the parent card, offered on every mod fill.
+  // NAME and the remaining linking (PROP[14], PROP[256]) stay manual.
   // No apply_result is sent to the bridge (pilot stays local-only).
-  // NEVER touched here: NAME, PROP[14], PROP[256], PROP[32]/[266]/[33]/
-  // [47]/[28]/[644].
+  // NEVER touched here: NAME, PROP[14], PROP[256], PROP[28]/[644].
 
   var MODM_PREFIX = 'bcf5modmaster:';
   // (d) Configurable-by-nature prop ids live here, not baked in below.
-  var MODM_FIELDS = { ARTICLE: '104', SIZE: '798', FLAG: '802' };
+  var MODM_FIELDS = { ARTICLE: '104', SIZE: '798', FLAG: '802',
+                      BRAND: '32', CLAMP_TYPE: '266', UNIT: '33',
+                      MATERIAL: '47' };
+  // v1.3.4 parent-common series fields: element-links (id-carrier input +
+  // sibling name span) and plain selects, harvested from the parent card at
+  // harvest time into series.common = { "<pid>": { value, text } }.
+  var MODM_COMMON_PROPS = [
+    { pid: MODM_FIELDS.BRAND, kind: 'link',
+      label: 'Производитель (PROP[32])' },
+    { pid: MODM_FIELDS.CLAMP_TYPE, kind: 'select',
+      label: 'Тип хомута (PROP[266])' },
+    { pid: MODM_FIELDS.UNIT, kind: 'select',
+      label: 'Ед. измерения (PROP[33])' },
+    { pid: MODM_FIELDS.MATERIAL, kind: 'link',
+      label: 'Материал (PROP[47])' }
+  ];
   var MODM_ARTICLE_RE = /^\d{4,7}$/;
   var MODM_NUMERIC_RE = /^\d+$/;
 
@@ -2371,6 +2394,87 @@
       if (type === 'text' || type === 'search' || type === '') { return el; }
     }
     return null;
+  }
+
+  // v1.3.4: live <select> inside tr#tr_PROPERTY_<pid> (modmPropInput
+  // covers text/checkbox inputs only; selects live outside its reach).
+  function modmPropSelect(pid) {
+    var row = null;
+    try { row = document.getElementById('tr_PROPERTY_' + pid); } catch (e) {}
+    if (!row) { return null; }
+    var sels = row.querySelectorAll('select');
+    for (var i = 0; i < sels.length; i++) {
+      if (!isTemplateNode(sels[i])) { return sels[i]; }
+    }
+    return null;
+  }
+
+  // v1.3.4: current non-empty selected option values of a live select
+  // ('' is the "(не установлено)" placeholder — counts as empty).
+  function modmSelectValues(sel) {
+    var vals = [];
+    try {
+      var opts = sel.options;
+      for (var o = 0; o < opts.length; o++) {
+        if (opts[o].selected && String(opts[o].value || '') !== '') {
+          vals.push(String(opts[o].value));
+        }
+      }
+    } catch (e) { /* vals stays as-is */ }
+    return vals;
+  }
+
+  // v1.3.4: harvest the 4 parent-common fields from the LIVE parent card.
+  // Element-links (32/47): id-carrier input via modmPropInput + sibling
+  // name span via elementLinkDisplayText. Selects (266/33): selected
+  // option value(s) + text via modmPropSelect. An empty parent prop stores
+  // value:null (harvest still succeeds); the caller surfaces one amber
+  // per-prop line per missing entry.
+  function modmHarvestCommon() {
+    var common = {};
+    var missing = [];
+    for (var i = 0; i < MODM_COMMON_PROPS.length; i++) {
+      var def = MODM_COMMON_PROPS[i];
+      var value = null;
+      var text = '';
+      if (def.kind === 'link') {
+        var inp = modmPropInput(def.pid, 'text');
+        if (inp) {
+          var raw = String(inp.value || '').trim();
+          if (NUMERIC_ID_RE.test(raw) && raw !== '0') {
+            value = raw;
+            text = elementLinkDisplayText(inp);
+          }
+        }
+      } else {
+        var sel = modmPropSelect(def.pid);
+        if (sel) {
+          var picked = [];
+          try {
+            var opts = sel.options;
+            for (var o = 0; o < opts.length; o++) {
+              if (opts[o].selected && String(opts[o].value || '') !== '') {
+                picked.push({
+                  value: String(opts[o].value),
+                  text: ((opts[o].textContent || '')
+                    .replace(/\s+/g, ' ').trim())
+                });
+              }
+            }
+          } catch (e) { /* picked stays as-is */ }
+          if (picked.length === 1) {
+            value = picked[0].value;
+            text = picked[0].text;
+          } else if (picked.length > 1) {
+            value = picked.map(function (p) { return p.value; });
+            text = picked.map(function (p) { return p.text; });
+          }
+        }
+      }
+      common[def.pid] = { value: value, text: text };
+      if (value === null) { missing.push(def); }
+    }
+    return { common: common, missing: missing };
   }
 
   function modmDetailTextarea() {
@@ -2618,8 +2722,11 @@
       return;
     }
     // F3: boltTail was write-only memory — dropped from the store.
+    // v1.3.4: parent-common series fields (value+text at harvest time).
+    var commonRes = modmHarvestCommon();
     var series = { parentId: String(parentId), parentName: parentName,
                    sizes: parsed.rows,
+                   common: commonRes.common,
                    savedAt: new Date().toISOString() };
     if (!modmSet(modmSeriesKey(parentId), series)) {
       modmStatus('Не удалось записать в localStorage (см. консоль).', true);
@@ -2637,8 +2744,18 @@
       warn('mod-master: series stored with skipped rows: ' +
         JSON.stringify(parsed.skippedDetails));
     }
-    modmStatus(msg, parsed.skipped ? 'warn' : false);
-    toast(msg, false);
+    if (commonRes.missing.length) {
+      var commonWarn = commonRes.missing.map(function (def) {
+        return def.label + ' в карточке родителя не заполнено — ' +
+          'заполните родителя и перезапишите серию.';
+      }).join(' ');
+      msg += ' ' + commonWarn;
+      warn('mod-master: series stored with empty parent-common props: ' +
+        commonRes.missing.map(function (d) { return d.pid; }).join(','));
+    }
+    var hasWarn = !!parsed.skipped || !!commonRes.missing.length;
+    modmStatus(msg, hasWarn ? 'warn' : false);
+    toast(msg, hasWarn ? 'warn' : false);
     log('mod-master: series stored for parent ' + parentId + ': ' +
       parsed.rows.length + ' rows.');
   }
@@ -2893,6 +3010,100 @@
     } catch (e) {}
   }
 
+  // v1.3.4 parent-common rows: ALWAYS offered (the owner can uncheck),
+  // pre-checked only when the mod's current value is actually empty; a mod
+  // that already carries a value gets checked=false plus an honest «уже
+  // заполнен» note. Element-links ride the EXISTING shared layout-(b)
+  // path: the live fieldId (PROP[32][n0] on empty cards) plus an item
+  // shaped exactly for elementLinkIdFor — singular value_id key (first in
+  // its key list), value=[display text], options=[{value:id, text}] — with
+  // the 'linked/search' snap note so isElementLinkWidget routes there;
+  // a card where the layout detection finds no carrier ends in apply-time
+  // manual («заполните вручную (значение: …)»). Selects ride applySelect
+  // with item {value, options:[{value, text}]}; default-select honesty is
+  // untouched (no invented defaults, '' never proposed).
+  function modmBuildCommonRows(st) {
+    var rows = [];
+    var common = (st && st.series && st.series.common) || null;
+    if (!common) { return rows; } // pre-v1.3.4 memory: nothing to offer
+    for (var i = 0; i < MODM_COMMON_PROPS.length; i++) {
+      var def = MODM_COMMON_PROPS[i];
+      var stored = common[def.pid] || null;
+      var val = stored ? stored.value : null;
+      var isArr = Object.prototype.toString.call(val) === '[object Array]';
+      var hasValue = !(val === null || val === undefined ||
+        (isArr && !val.length) || (!isArr && String(val) === ''));
+      if (!hasValue) {
+        var liveName = 'PROP[' + def.pid + ']';
+        rows.push({
+          noSeriesValue: true,
+          missingEl: false,
+          item: { field_id: liveName, label: def.label, value: '',
+                  confidence: 0, needs_manual_review: true,
+                  note: 'в карточке родителя не заполнено — ' +
+                    'заполните родителя и перезапишите серию' },
+          snapField: { field_id: liveName, label: def.label,
+                       type: def.kind === 'select' ? 'select' : 'text',
+                       value: '' }
+        });
+        continue;
+      }
+      var ids = asArray(val).map(function (v) { return String(v); });
+      var texts = asArray(stored.text);
+      var opts = [];
+      for (var o = 0; o < ids.length; o++) {
+        var ot = texts[o] === undefined
+          ? (texts[0] === undefined ? '' : texts[0]) : texts[o];
+        opts.push({ value: ids[o], text: String(ot || '') });
+      }
+      if (def.kind === 'link') {
+        var inp = modmPropInput(def.pid, 'text');
+        var fid = inp ? (inp.getAttribute('name') || ('PROP[' + def.pid + ']'))
+                      : ('PROP[' + def.pid + ']');
+        var curId = inp ? String(inp.value || '').trim() : '';
+        var filled = !!inp && NUMERIC_ID_RE.test(curId) && curId !== '0';
+        rows.push({
+          missingEl: !inp,
+          alreadyFilled: filled,
+          item: { field_id: fid, label: def.label,
+                  value: [String(stored.text === undefined ||
+                    Object.prototype.toString.call(stored.text) === '[object Array]' ?
+                    (texts[0] || '') : stored.text || '')],
+                  value_id: ids[0], valueIds: ids,
+                  options: opts,
+                  confidence: 1, needs_manual_review: !inp,
+                  note: !inp ? ('строка PROP[' + def.pid + '] не найдена в форме')
+                        : (filled ? 'уже заполнен — галочку ставить не обязательно' : '') },
+          snapField: { field_id: fid, label: def.label, type: 'text',
+                       value: curId,
+                       note: 'linked/search (popup "..." button sibling)',
+                       display_value: inp ? elementLinkDisplayText(inp) : '',
+                       options: opts }
+        });
+      } else {
+        var sel = modmPropSelect(def.pid);
+        var fid2 = sel ? (sel.getAttribute('name') || ('PROP[' + def.pid + '][]'))
+                       : ('PROP[' + def.pid + '][]');
+        var cur = sel ? modmSelectValues(sel) : [];
+        var filled2 = !!sel && cur.length > 0;
+        rows.push({
+          missingEl: !sel,
+          alreadyFilled: filled2,
+          item: { field_id: fid2, label: def.label,
+                  value: isArr ? ids : ids[0],
+                  options: opts,
+                  confidence: 1, needs_manual_review: !sel,
+                  note: !sel ? ('строка PROP[' + def.pid + '] не найдена в форме')
+                        : (filled2 ? 'уже заполнен — галочку ставить не обязательно' : '') },
+          snapField: { field_id: fid2, label: def.label, type: 'select',
+                       value: sel ? (sel.multiple ? cur : (cur[0] || '')) : '',
+                       options: opts }
+        });
+      }
+    }
+    return rows;
+  }
+
   function modmBuildRows(st, row) {
     var rows = [];
     var built = modmBuildDesc(st.tpl, row);
@@ -2963,10 +3174,18 @@
                    type: 'textarea',
                    value: curDescLen ? '(заполнено, ' + curDescLen + ' симв.)' : '' }
     });
+    // v1.3.4: parent-common rows always join the plan (pre-checked only
+    // when the mod's current value is empty; «уже заполнен» rows and
+    // manual-review rows stay unchecked).
+    var commonRows = modmBuildCommonRows(st);
+    for (var c = 0; c < commonRows.length; c++) {
+      rows.push(commonRows[c]);
+    }
     // Checkbox defaults: checked unless manual review is required.
     for (var k = 0; k < rows.length; k++) {
       rows[k].checked = !rows[k].item.needs_manual_review &&
         coerceConfidence(rows[k].item.confidence) >= FILL_CONFIDENCE_THRESHOLD;
+      if (rows[k].alreadyFilled) { rows[k].checked = false; }
       rows[k].label = rows[k].item.label;
       rows[k].conf = coerceConfidence(rows[k].item.confidence);
     }
@@ -3017,7 +3236,7 @@
     }
     overlayStatus('Модификация ' + row.sizeD + ' (артикул ' + row.article +
       '): отметьте нужные и нажмите «Применить отмеченные». ' +
-      'Название и привязки — заполняются вручную. ' +
+      'Название и остальные привязки (родитель и др.) — вручную. ' +
       'Скрипт никогда не нажимает «Сохранить».', false);
     log('mod-master: preview rendered for article ' + row.article);
   }
@@ -3026,6 +3245,13 @@
     if (row.missingEl) {
       done({ status: 'manual',
              message: 'строка не найдена в форме — заполните вручную' });
+      return;
+    }
+    // v1.3.4: the series carries no value (the parent prop was empty at
+    // harvest) — nothing safe to write, honest manual.
+    if (row.noSeriesValue) {
+      done({ status: 'manual',
+             message: 'в серии нет значения (у родителя поле было пустым) — заполните вручную' });
       return;
     }
     // F5: even a checked box cannot override an unverified size swap.
