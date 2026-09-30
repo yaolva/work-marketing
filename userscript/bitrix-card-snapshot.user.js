@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.5
+// @version      1.3.6
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,13 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.6 changelog (NAME auto-fill from template): harvest builds
+// tpl.nameTemplate by replacing the PROP[798] size token in NAME with
+// '{SIZE}' (bare-token replace, suffix kept; M8/M10 untouched; stored even
+// when the token is missing — amber warn, no nameTemplate key); the fill
+// plan adds a NAME row (lockExempt, pre-checked only when the current NAME
+// differs, «уже правильное» otherwise) via the applyText path; missing
+// nameTemplate (pre-1.3.6 memory) adds no row, honest re-harvest note.
 // v1.3.5 changelog (articul manual per owner): PROP[104] row removed from
 // the mod-master fill plan (owner fills it by hand); the series parser
 // still keeps article→size mapping (size picker + overlay headers use it).
@@ -296,10 +303,9 @@
   }
 
   function isLocked(name, label, lockExempt) {
-    // Retained third parameter: the mod-master PROP[104] row used to pass
-    // lockExempt (removed in v1.3.5 — articul is owner-manual now, so there
-    // are no lockExempt callers left). The pipeline path never passed it,
-    // so locked semantics are unchanged.
+    // Retained third parameter: the mod-master NAME row passes lockExempt
+    // (the PROP[104] row used to; removed in v1.3.5). The pipeline path
+    // never passes it, so locked semantics are unchanged.
     if (lockExempt) { return false; }
     for (var i = 0; i < LOCKED_FIELDS.length; i++) {
       var rule = LOCKED_FIELDS[i];
@@ -1826,9 +1832,9 @@
     var item = row.item;
     var fieldId = item.field_id;
     // Final lock gate: never write a locked field, whatever the plan says.
-    // (Historical: the removed mod-master PROP[104] row used to thread
-    // row.lockExempt through here; the pipeline path never sets it, so its
-    // behavior is unchanged.)
+    // (The mod-master NAME row threads row.lockExempt through here — the
+    // historical PROP[104] caller was removed in v1.3.5; the pipeline path
+    // never sets it, so its behavior is unchanged.)
     if (isLocked(fieldId, row.label, row.lockExempt)) {
       done({ status: 'needs_manual',
              message: 'заблокировано (роботу не менять) — пропущено' });
@@ -2152,14 +2158,15 @@
   // template live in this browser's localStorage, nothing is sent anywhere.
   // Reuses the Stage-5 overlay styling, verdict mapping and per-type writers
   // (applyOneField incl. the BXHtmlEditor path).
-  // Automation scope (owner decision): PROP[798] size, PROP[802] checkbox,
-  // DETAIL_TEXT, plus the parent-common series fields PROP[32] (brand),
-  // PROP[266] (clamp type), PROP[33] (unit), PROP[47] (material) —
-  // harvested from the parent card, offered on every mod fill. NAME,
+  // Automation scope (owner decision): NAME (from the ready-mod template,
+  // size substitution, pre-checked only when it differs), PROP[798] size,
+  // PROP[802] checkbox, DETAIL_TEXT, plus the parent-common series fields
+  // PROP[32] (brand), PROP[266] (clamp type), PROP[33] (unit), PROP[47]
+  // (material) — harvested from the parent card, offered on every mod fill.
   // PROP[104] (articul) and the remaining linking (PROP[14], PROP[256])
   // stay manual (104 went manual in v1.3.5).
   // No apply_result is sent to the bridge (pilot stays local-only).
-  // NEVER touched here: NAME, PROP[14], PROP[256], PROP[28]/[644].
+  // NEVER touched here: PROP[14], PROP[256], PROP[28]/[644].
 
   var MODM_PREFIX = 'bcf5modmaster:';
   // (d) Configurable-by-nature prop ids live here, not baked in below.
@@ -2795,15 +2802,24 @@
       modmStatus('PROP[798] (Min-Max диаметр зажима) пуст — шаблон привязывается к размеру.', true);
       return;
     }
-    // F3: NAME-gating removed — store even when NAME lacks the size token
-    // (NAME stays manual-only and is never written by the filler, so the
-    // missing token affects nothing). Flag it for an honest amber warning.
+    // v1.3.6: NAME pattern — replace the bare PROP[798] size token wherever
+    // it appears in NAME with '{SIZE}' (the ' мм'/nbsp suffix stays in the
+    // template; only the numeric part is the placeholder). The M8/M10 bolt
+    // token is the same across the series and is never templated. Stored
+    // even when the token is missing (no nameTemplate key then) with an
+    // honest amber warning; the F3 sizeMissing flag is kept for the panel.
     var sizeMissing = !modName || String(modName).indexOf(templateSizeD) === -1;
+    var nameTemplate = null;
+    if (!sizeMissing) {
+      nameTemplate = String(modName).split(templateSizeD).join('{SIZE}')
+        .replace(/^\s+|\s+$/g, '');
+    }
     var tpl = { parentId: parentId,
                 templateSizeD: templateSizeD,
                 sizeMissing: sizeMissing,
                 descTemplate: descHtml,
                 savedAt: new Date().toISOString() };
+    if (nameTemplate) { tpl.nameTemplate = nameTemplate; }
     if (!modmSet(modmTemplateKey(parentId), tpl)) {
       modmStatus('Не удалось записать в localStorage (см. консоль).', true);
       return;
@@ -2817,9 +2833,9 @@
     var msg = 'Шаблон записан: родитель ' + parentId + ', размер ' +
       templateSizeD + '.';
     if (sizeMissing) {
-      msg += ' NAME без размера — название заполните вручную (на заливку не влияет).';
+      msg += ' размер не найден в названии — шаблон названия не записан.';
       warn('mod-master: template stored with sizeMissing (NAME lacks "' +
-        templateSizeD + '").');
+        templateSizeD + '"), no nameTemplate key.');
     }
     modmStatus(msg, sizeMissing ? 'warn' : false);
     toast(msg, false);
@@ -3115,6 +3131,19 @@
     return rows;
   }
 
+  // v1.3.6: NAME generation from the harvested template. The template keeps
+  // the original suffix (' мм' / nbsp+мм) verbatim — only '{SIZE}' is
+  // swapped for the chosen size. Safety cleanup collapses ASCII double
+  // spaces and literal '&nbsp;' repeats possibly introduced at the seam;
+  // NBSP characters and the rest of the template stay verbatim.
+  function modmBuildName(nameTemplate, sizeD) {
+    var out = String(nameTemplate).split('{SIZE}')
+      .join(String(sizeD === null || sizeD === undefined ? '' : sizeD));
+    out = out.replace(/ {2,}/g, ' ');
+    out = out.replace(/(&nbsp;){2,}/g, '&nbsp;');
+    return out.replace(/^\s+|\s+$/g, '');
+  }
+
   function modmBuildRows(st, row) {
     var rows = [];
     var built = modmBuildDesc(st.tpl, row);
@@ -3146,6 +3175,43 @@
                    label: 'Флажок модификации (PROP[' + MODM_FIELDS.FLAG + '])',
                    type: 'checkbox', value: p802 ? !!p802.checked : false }
     });
+    // v1.3.6: NAME from the harvested template (size substitution). The row
+    // carries lockExempt — NAME is LOCKED for the pipeline path, but the
+    // mod-master fill is an explicit owner-scope action, so the lock gate is
+    // skipped for this row only (threaded through modmApplyOneField ->
+    // applyOneField); the write itself rides the existing applyText path
+    // (applyTextControl: setNativeValue + read-back). Pre-checked only when
+    // the current NAME differs from the generated one («уже правильное»
+    // otherwise, via the alreadyFilled rule below). Pre-1.3.6 memory has no
+    // nameTemplate key: no row, honest flag for the renderer instead.
+    var nameTpl = st && st.tpl ? st.tpl.nameTemplate : null;
+    var hasNameTpl = (typeof nameTpl === 'string') &&
+      nameTpl.indexOf('{SIZE}') !== -1;
+    if (hasNameTpl) {
+      var genName = modmBuildName(nameTpl, row.sizeD);
+      var curName = modmCurrentName();
+      var nameEl = null;
+      try {
+        nameEl = document.querySelector('input[name="NAME"]');
+        if (nameEl && isTemplateNode(nameEl)) { nameEl = null; }
+      } catch (e) { nameEl = null; }
+      var nameOk = !!nameEl && (curName === genName);
+      rows.push({
+        lockExempt: true,
+        alreadyFilled: nameOk,
+        missingEl: !nameEl,
+        item: { field_id: 'NAME',
+                label: 'Название (NAME)', value: genName,
+                confidence: 1, needs_manual_review: !nameEl,
+                note: !nameEl ? 'строка NAME не найдена в форме'
+                      : (nameOk ? 'уже правильное' : '') },
+        snapField: { field_id: 'NAME',
+                     label: 'Название (NAME)', type: 'text',
+                     value: curName }
+      });
+    } else {
+      rows.nameMissing = true;
+    }
     // DETAIL_TEXT via the BXHtmlEditor path.
     var curDescLen = 0;
     try {
@@ -3189,6 +3255,10 @@
   function modmRenderRows(rows, cardId, row) {
     var box = document.getElementById('bcf5-rows');
     if (!box) { return; }
+    // v1.3.6 guard: pre-1.3.6 memory carries no nameTemplate — no NAME fill
+    // row was built (see modmBuildRows); say so honestly instead.
+    var NAME_MISSING_NOTE = 'название: в шаблоне нет настроенного названия — ' +
+      'перезапишите „Запомнить шаблон“.';
     var html = '';
     for (var r = 0; r < rows.length; r++) {
       var it = rows[r].item;
@@ -3219,6 +3289,11 @@
         '<div class="bcf5-apply"><span class="bcf5-stat"></span></div>' +
         '</div>';
     }
+    if (rows.nameMissing) {
+      html += '<div class="bcf5-row needs-manual">' +
+        '<span class="bcf5-badge bcf5-review">ручная проверка</span> ' +
+        '<span class="bcf5-note">' + escHtml(NAME_MISSING_NOTE) + '</span></div>';
+    }
     box.innerHTML = html;
     box.__bcf5rows = rows;
     box.__bcf5card = cardId;
@@ -3228,10 +3303,16 @@
       btn.disabled = false;
       btn.onclick = function () { modmApplyChecked(); };
     }
-    overlayStatus('Модификация ' + row.sizeD + ' (артикул ' + row.article +
+    // v1.3.6: NAME left the manual list (it is auto-filled when the template
+    // carries it); the re-harvest note joins the status when it does not.
+    var statusText = 'Модификация ' + row.sizeD + ' (артикул ' + row.article +
       '): отметьте нужные и нажмите «Применить отмеченные». ' +
-      'Название, артикул и остальные привязки (родитель и др.) — вручную. ' +
-      'Скрипт никогда не нажимает «Сохранить».', false);
+      'Артикул и остальные привязки (родитель и др.) — вручную. ' +
+      'Скрипт никогда не нажимает «Сохранить».';
+    if (rows.nameMissing) {
+      statusText += ' ' + NAME_MISSING_NOTE;
+    }
+    overlayStatus(statusText, false);
     log('mod-master: preview rendered for article ' + row.article);
   }
 
@@ -3255,9 +3336,8 @@
       return;
     }
     // Shared writers (text / checkbox / rich-text) with their read-back
-    // verdicts. row.lockExempt has no current producers (the PROP[104] row
-    // was removed in v1.3.5) but is still honored here; the pipeline path
-    // never sets it.
+    // verdicts. row.lockExempt currently has one producer (the NAME row);
+    // the pipeline path never sets it.
     applyOneField(row, done);
   }
 
