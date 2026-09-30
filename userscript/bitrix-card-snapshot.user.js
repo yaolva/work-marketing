@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.7
+// @version      1.3.8
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,12 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.8 changelog (fill-time sizeD normalization, legacy memories safe):
+// modmBuildRows normalizes row.sizeD via modmNormSizeD at the point of use
+// (PROP[798] item.value + modmBuildName arg) — pre-1.3.7 series records
+// ('25 - 32' style) flow raw from localStorage, so harvest-time parsing
+// alone was not enough; stored records are NOT rewritten, re-harvest
+// is not required.
 // v1.3.7 changelog (correct articul + dash-normalized size in NAME):
 // series sizeD normalized at parse (modmNormSizeD: en/em dashes → '-',
 // whitespace around dashes removed — '25 - 32' → '25-32'; ONLY the sizeD
@@ -3219,13 +3225,18 @@
     var built = modmBuildDesc(st.tpl, row);
     var newDesc = built && built.html ? built.html : null;
     var sizeSwapFailed = !built || !built.sizeSwapped;
+    // v1.3.8: fill-time sizeD normalization — pre-1.3.7 series records
+    // ('25 - 32' style) flow raw from localStorage; normalize at the point
+    // of use so legacy memories stay safe without re-harvest. The stored
+    // record itself is NOT rewritten here.
+    var sizeD = modmNormSizeD(row.sizeD || '');
     // PROP[798] clamp diameter.
     var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
     var fid798 = p798 ? p798.getAttribute('name') : 'PROP[' + MODM_FIELDS.SIZE + ']';
     rows.push({
       missingEl: !p798,
       item: { field_id: fid798,
-              label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', value: row.sizeD,
+              label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', value: sizeD,
               confidence: 1, needs_manual_review: !p798,
               note: p798 ? '' : 'строка PROP[' + MODM_FIELDS.SIZE + '] не найдена в форме' },
       snapField: { field_id: fid798,
@@ -3258,7 +3269,7 @@
     var hasNameTpl = (typeof nameTpl === 'string') &&
       nameTpl.indexOf('{SIZE}') !== -1;
     if (hasNameTpl) {
-      var genName = modmBuildName(nameTpl, row.sizeD);
+      var genName = modmBuildName(nameTpl, sizeD);
       // v1.3.7: articul substitution — the template NAME carries the
       // TEMPLATE card's own articul (tpl.cardArticle, read from PROP[104]
       // at harvest); the generated NAME must carry the CHOSEN row's
