@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.8
+// @version      1.3.9
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,18 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.9 changelog (inch token from the series row in NAME):
+// series header match for the inch column widened from exact 'размер' to
+// contains-'размер'-and-not-'диаметр' (the real header is 'Размер(inch)',
+// which the exact match never caught — row.inch was always ''); template
+// harvest finds the template card's own row in the stored parent series
+// (normalized PROP[798] match) and replaces its inch token in the NAME
+// template with '{INCH}' (canonical-quote compare, 1:1 splice; dash/empty
+// inch, no row match, or token absent from NAME → no {INCH} key — NAME
+// stays {SIZE}-only); modmBuildName swaps '{INCH}' for the chosen row's
+// inch (canonical '"') or drops it with one adjacent space when the row
+// inch is empty/'-'/absent; legacy templates (no {INCH}) keep the
+// template's literal inch (unchanged, honest).
 // v1.3.8 changelog (fill-time sizeD normalization, legacy memories safe):
 // modmBuildRows normalizes row.sizeD via modmNormSizeD at the point of use
 // (PROP[798] item.value + modmBuildName arg) — pre-1.3.7 series records
@@ -2224,6 +2236,18 @@
     return t;
   }
 
+  // v1.3.9: canonical quote form for inch tokens. The series
+  // «Размер (inch)» column may carry ASCII " (U+0022), the double prime
+  // ″ (U+2033) or curly quotes; the template NAME usually carries ASCII ".
+  // Comparison and NAME output both use the canonical ASCII form. Strictly
+  // 1:1 char mapping — string indices are preserved for placeholder
+  // splicing. The inch column is otherwise untouched (trim only at the
+  // call sites; v1.3.7 inch protection holds — '1 - 1/4"' keeps spaces).
+  function modmCanonQuote(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/[\u201C\u201D\u201E\u2033\u02DD]/g, '"');
+  }
+
   function modmEscapeRegExp(s) {
     return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
@@ -2371,7 +2395,11 @@
       var h = modmNormKey(headerCells[c].textContent);
       if (h.indexOf('\u0430\u0440\u0442\u0438\u043a\u0443\u043b') !== -1) { col.article = c; }
       else if (h === '\u0442\u0438\u043f') { col.type = c; }
-      else if (h === '\u0440\u0430\u0437\u043c\u0435\u0440') { col.inch = c; }
+      // v1.3.9: contains-'\u0440\u0430\u0437\u043c\u0435\u0440'-and-not-'\u0434\u0438\u0430\u043c\u0435\u0442\u0440' — the real header
+      // is '\u0420\u0430\u0437\u043c\u0435\u0440(inch)' (norm: with '(inch)' suffix), which the old exact
+      // match never caught (row.inch was always '').
+      else if (h.indexOf('\u0440\u0430\u0437\u043c\u0435\u0440') !== -1 &&
+               h.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440') === -1) { col.inch = c; }
       else if (h.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440 \u0442\u0440\u0443\u0431\u044b') !== -1) { col.sizeD = c; }
       else if (h.replace(/\s/g, '').indexOf('sxb') !== -1) { col.sxb = c; }
       else if (h.indexOf('\u0440\u0435\u0437\u044c\u0431') !== -1) { col.thread = c; }
@@ -2886,7 +2914,44 @@
     if (cardArticleRaw && MODM_ARTICLE_RE.test(cardArticleRaw)) {
       tpl.cardArticle = cardArticleRaw;
     }
+    // v1.3.9: inch placeholder — find the template card's own row in the
+    // stored parent series (normalized PROP[798] match; legacy rows flow
+    // raw, hence the normalize-at-compare) and replace its inch token in
+    // the NAME template with '{INCH}'. Compare + splice use the canonical
+    // quote form (strictly 1:1 char mapping, indices stay aligned); the
+    // output keeps the canonical ASCII double-quote. Dash/empty inch, no
+    // series row match, or token absent from NAME → no '{INCH}' key (NAME
+    // stays {SIZE}-only; pre-1.3.9 behavior, honest).
+    var inchTokenRaw = '';
+    if (nameTemplate) {
+      try {
+        var seriesForTpl = modmGet(modmSeriesKey(parentId));
+        if (modmValidSeries(seriesForTpl)) {
+          for (var si = 0; si < seriesForTpl.sizes.length; si++) {
+            var srow = seriesForTpl.sizes[si];
+            if (modmNormSizeD(srow.sizeD || '') === templateSizeD) {
+              inchTokenRaw = String(srow.inch || '')
+                .replace(/\u00a0/g, ' ').trim();
+              break;
+            }
+          }
+        }
+      } catch (e) { inchTokenRaw = ''; }
+      var inchCanon = modmCanonQuote(inchTokenRaw).trim();
+      if (inchCanon && inchCanon !== '-') {
+        var canonTplName = modmCanonQuote(nameTemplate);
+        var inchAt = canonTplName.indexOf(inchCanon);
+        if (inchAt !== -1) {
+          nameTemplate = nameTemplate.slice(0, inchAt) + '{INCH}' +
+            nameTemplate.slice(inchAt + inchCanon.length);
+        } else {
+          warn('mod-master: template inch "' + inchCanon +
+            '" not found in NAME, no {INCH} key (NAME stays {SIZE}-only).');
+        }
+      }
+    }
     if (nameTemplate) { tpl.nameTemplate = nameTemplate; }
+    if (inchTokenRaw) { tpl.inchToken = inchTokenRaw; }
     if (!modmSet(modmTemplateKey(parentId), tpl)) {
       modmStatus('Не удалось записать в localStorage (см. консоль).', true);
       return;
@@ -3207,14 +3272,27 @@
     return rows;
   }
 
-  // v1.3.6: NAME generation from the harvested template. The template keeps
-  // the original suffix (' мм' / nbsp+мм) verbatim — only '{SIZE}' is
-  // swapped for the chosen size. Safety cleanup collapses ASCII double
-  // spaces and literal '&nbsp;' repeats possibly introduced at the seam;
-  // NBSP characters and the rest of the template stay verbatim.
-  function modmBuildName(nameTemplate, sizeD) {
+  // v1.3.9: '{INCH}' is swapped for the chosen row's inch (canonical
+  // ASCII double-quote); a dash/empty/absent row inch drops the token with
+  // one adjacent space, so no double/stray space remains (the collapse
+  // below handles the rest). '{SIZE}' logic unchanged. Templates stored
+  // pre-1.3.9 carry no '{INCH}' — their literal inch passes through
+  // untouched (unchanged behavior, honest). The template keeps the
+  // original size suffix verbatim; NBSP chars stay verbatim,
+  // only ASCII double spaces and '&nbsp;' repeats collapse at the seam.
+  function modmBuildName(nameTemplate, sizeD, inchRaw) {
     var out = String(nameTemplate).split('{SIZE}')
       .join(String(sizeD === null || sizeD === undefined ? '' : sizeD));
+    if (out.indexOf('{INCH}') !== -1) {
+      var inchCanon = modmCanonQuote(inchRaw).trim();
+      if (inchCanon && inchCanon !== '-') {
+        out = out.split('{INCH}').join(inchCanon);
+      } else {
+        out = out.split(' {INCH}').join('');
+        out = out.split('{INCH} ').join('');
+        out = out.split('{INCH}').join('');
+      }
+    }
     out = out.replace(/ {2,}/g, ' ');
     out = out.replace(/(&nbsp;){2,}/g, '&nbsp;');
     return out.replace(/^\s+|\s+$/g, '');
@@ -3269,7 +3347,7 @@
     var hasNameTpl = (typeof nameTpl === 'string') &&
       nameTpl.indexOf('{SIZE}') !== -1;
     if (hasNameTpl) {
-      var genName = modmBuildName(nameTpl, sizeD);
+      var genName = modmBuildName(nameTpl, sizeD, row.inch);
       // v1.3.7: articul substitution — the template NAME carries the
       // TEMPLATE card's own articul (tpl.cardArticle, read from PROP[104]
       // at harvest); the generated NAME must carry the CHOSEN row's
