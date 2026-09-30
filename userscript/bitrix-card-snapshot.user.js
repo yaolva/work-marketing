@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.4
+// @version      1.3.5
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,11 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.5 changelog (articul manual per owner): PROP[104] row removed from
+// the mod-master fill plan (owner fills it by hand); the series parser
+// still keeps article→size mapping (size picker + overlay headers use it).
+// lockExempt parameter kept (no current callers; pipeline semantics
+// unchanged).
 // v1.3.4 changelog (parent-common fields 32/266/33/47): harvest captures
 // the 4 "common" series props from the parent card into series.common
 // ({pid: {value, text}}; empty parent prop → value:null + amber per-prop
@@ -291,9 +296,10 @@
   }
 
   function isLocked(name, label, lockExempt) {
-    // F1: mod-master PROP[104] rows carry lockExempt (set ONLY by
-    // modmBuildRows). The pipeline path never passes it, so its locked
-    // semantics (incl. locked 'Артикул') are unchanged.
+    // Retained third parameter: the mod-master PROP[104] row used to pass
+    // lockExempt (removed in v1.3.5 — articul is owner-manual now, so there
+    // are no lockExempt callers left). The pipeline path never passed it,
+    // so locked semantics are unchanged.
     if (lockExempt) { return false; }
     for (var i = 0; i < LOCKED_FIELDS.length; i++) {
       var rule = LOCKED_FIELDS[i];
@@ -1820,8 +1826,9 @@
     var item = row.item;
     var fieldId = item.field_id;
     // Final lock gate: never write a locked field, whatever the plan says.
-    // The mod-master path threads row.lockExempt through (F1); the pipeline
-    // path leaves it undefined, so its behavior is unchanged.
+    // (Historical: the removed mod-master PROP[104] row used to thread
+    // row.lockExempt through here; the pipeline path never sets it, so its
+    // behavior is unchanged.)
     if (isLocked(fieldId, row.label, row.lockExempt)) {
       done({ status: 'needs_manual',
              message: 'заблокировано (роботу не менять) — пропущено' });
@@ -2145,11 +2152,12 @@
   // template live in this browser's localStorage, nothing is sent anywhere.
   // Reuses the Stage-5 overlay styling, verdict mapping and per-type writers
   // (applyOneField incl. the BXHtmlEditor path).
-  // Automation scope (owner decision): PROP[104] articul, PROP[798] size,
-  // PROP[802] checkbox, DETAIL_TEXT, plus the parent-common series fields
-  // PROP[32] (brand), PROP[266] (clamp type), PROP[33] (unit), PROP[47]
-  // (material) — harvested from the parent card, offered on every mod fill.
-  // NAME and the remaining linking (PROP[14], PROP[256]) stay manual.
+  // Automation scope (owner decision): PROP[798] size, PROP[802] checkbox,
+  // DETAIL_TEXT, plus the parent-common series fields PROP[32] (brand),
+  // PROP[266] (clamp type), PROP[33] (unit), PROP[47] (material) —
+  // harvested from the parent card, offered on every mod fill. NAME,
+  // PROP[104] (articul) and the remaining linking (PROP[14], PROP[256])
+  // stay manual (104 went manual in v1.3.5).
   // No apply_result is sent to the bridge (pilot stays local-only).
   // NEVER touched here: NAME, PROP[14], PROP[256], PROP[28]/[644].
 
@@ -2158,6 +2166,9 @@
   var MODM_FIELDS = { ARTICLE: '104', SIZE: '798', FLAG: '802',
                       BRAND: '32', CLAMP_TYPE: '266', UNIT: '33',
                       MATERIAL: '47' };
+  // NOTE (v1.3.5): ARTICLE stays defined but is no longer auto-filled —
+  // the owner writes PROP[104] by hand; series rows still carry .article
+  // (size picker labels + overlay headers use it).
   // v1.3.4 parent-common series fields: element-links (id-carrier input +
   // sibling name span) and plain selects, harvested from the parent card at
   // harvest time into series.common = { "<pid>": { value, text } }.
@@ -3109,23 +3120,6 @@
     var built = modmBuildDesc(st.tpl, row);
     var newDesc = built && built.html ? built.html : null;
     var sizeSwapFailed = !built || !built.sizeSwapped;
-    // PROP[104] article. F1: this row carries lockExempt — the 'Артикул'
-    // label is LOCKED for the pipeline path, but the mod-master fill is an
-    // explicit owner-scope action, so the lock gate is skipped for this row
-    // only (threaded through modmApplyOneField -> applyOneField).
-    var p104 = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
-    var fid104 = p104 ? p104.getAttribute('name') : 'PROP[' + MODM_FIELDS.ARTICLE + ']';
-    rows.push({
-      lockExempt: true,
-      missingEl: !p104,
-      item: { field_id: fid104,
-              label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', value: row.article,
-              confidence: 1, needs_manual_review: !p104,
-              note: p104 ? '' : 'строка PROP[' + MODM_FIELDS.ARTICLE + '] не найдена в форме' },
-      snapField: { field_id: fid104,
-                   label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', type: 'text',
-                   value: p104 ? p104.value : '' }
-    });
     // PROP[798] clamp diameter.
     var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
     var fid798 = p798 ? p798.getAttribute('name') : 'PROP[' + MODM_FIELDS.SIZE + ']';
@@ -3236,7 +3230,7 @@
     }
     overlayStatus('Модификация ' + row.sizeD + ' (артикул ' + row.article +
       '): отметьте нужные и нажмите «Применить отмеченные». ' +
-      'Название и остальные привязки (родитель и др.) — вручную. ' +
+      'Название, артикул и остальные привязки (родитель и др.) — вручную. ' +
       'Скрипт никогда не нажимает «Сохранить».', false);
     log('mod-master: preview rendered for article ' + row.article);
   }
@@ -3261,8 +3255,9 @@
       return;
     }
     // Shared writers (text / checkbox / rich-text) with their read-back
-    // verdicts. row.lockExempt (PROP[104] only) rides along into
-    // applyOneField's lock gate; the pipeline path never sets it.
+    // verdicts. row.lockExempt has no current producers (the PROP[104] row
+    // was removed in v1.3.5) but is still honored here; the pipeline path
+    // never sets it.
     applyOneField(row, done);
   }
 
