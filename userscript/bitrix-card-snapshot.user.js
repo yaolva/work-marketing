@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.6
+// @version      1.3.7
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,16 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.7 changelog (correct articul + dash-normalized size in NAME):
+// series sizeD normalized at parse (modmNormSizeD: en/em dashes → '-',
+// whitespace around dashes removed — '25 - 32' → '25-32'; ONLY the sizeD
+// column, inch tokens like '1 - 1/4"' untouched); template PROP[798]
+// normalized the same way at harvest + flexible dash-tolerant match for
+// NAME templating and first-paragraph swap (pre-1.3.7 memory still
+// matches); NAME articul: template card's own PROP[104] stored as
+// tpl.cardArticle at harvest, replaced by the chosen row's article via an
+// exact \b-bounded token replace (longer digit runs untouched); missing
+// tpl.cardArticle or row article → NAME left as-is + honest note.
 // v1.3.6 changelog (NAME auto-fill from template): harvest builds
 // tpl.nameTemplate by replacing the PROP[798] size token in NAME with
 // '{SIZE}' (bare-token replace, suffix kept; M8/M10 untouched; stored even
@@ -2192,6 +2202,33 @@
   var MODM_ARTICLE_RE = /^\d{4,7}$/;
   var MODM_NUMERIC_RE = /^\d+$/;
 
+  // v1.3.7: dash-normalized size form. Collapses '25 - 32' → '25-32',
+  // maps en-dash/em-dash/minus (U+2013/U+2014/U+2212) to hyphen-minus and
+  // strips whitespace around dashes ONLY — other internal content
+  // (spaces, slashes, quotes) is preserved. Applied ONLY to the sizeD
+  // (D-range) column token and to the template PROP[798] value — never to
+  // the inch column (so '1 - 1/4"' stays verbatim).
+  function modmNormSizeD(s) {
+    var t = String(s === null || s === undefined ? '' : s)
+      .replace(/\u00a0/g, ' ').trim();
+    if (!t) { return ''; }
+    t = t.replace(/[\u2013\u2014\u2212]/g, '-');
+    t = t.replace(/\s*-\s*/g, '-');
+    t = t.replace(/\s+/g, ' ').trim();
+    return t;
+  }
+
+  function modmEscapeRegExp(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  // v1.3.7: regex matching a normalized sizeD with tolerant dash spacing
+  // ('25-32' also matches '25 - 32', '25 – 32', '25—32' in stored text).
+  function modmSizeFlexRe(normSize) {
+    var parts = String(normSize).split('-').map(modmEscapeRegExp);
+    return new RegExp(parts.join('\\s*[\\-\\u2013\\u2014\\u2212]\\s*'), 'g');
+  }
+
   function modmGet(key) {
     try {
       var raw = window.localStorage.getItem(MODM_PREFIX + key);
@@ -2371,7 +2408,10 @@
       }
       // v1.3.3 (R2): empty sizeD rows are dropped here (not in the
       // validator) and count toward the same >10% skipped gate.
-      var sizeD = cellText(trs[r], col.sizeD);
+      // v1.3.7: sizeD normalized at parse (dash-spacing collapsed) BEFORE
+      // storing — name build, PROP[798] value and picker labels all use
+      // the normalized form. The inch column is never normalized.
+      var sizeD = modmNormSizeD(cellText(trs[r], col.sizeD));
       if (!sizeD.trim()) {
         skipped++;
         skippedDetails.push({ row: r + 1, reason: 'нет диаметра', article: article });
@@ -2797,28 +2837,49 @@
       return;
     }
     var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
-    var templateSizeD = p798 ? String(p798.value || '').trim() : '';
+    var templateSizeD = modmNormSizeD(p798 ? String(p798.value || '') : '');
     if (!templateSizeD) {
       modmStatus('PROP[798] (Min-Max диаметр зажима) пуст — шаблон привязывается к размеру.', true);
       return;
     }
+    // v1.3.7: the template card's own articul (PROP[104]) is stored for the
+    // NAME articul substitution at fill time (template token → row article).
+    var p104tpl = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
+    var cardArticleRaw = p104tpl ? String(p104tpl.value || '').trim() : '';
     // v1.3.6: NAME pattern — replace the bare PROP[798] size token wherever
     // it appears in NAME with '{SIZE}' (the ' мм'/nbsp suffix stays in the
     // template; only the numeric part is the placeholder). The M8/M10 bolt
     // token is the same across the series and is never templated. Stored
     // even when the token is missing (no nameTemplate key then) with an
     // honest amber warning; the F3 sizeMissing flag is kept for the panel.
-    var sizeMissing = !modName || String(modName).indexOf(templateSizeD) === -1;
+    // v1.3.7: dash-tolerant match — normalized templateSizeD ('25-32')
+    // matches a NAME carrying '25 - 32' / en-em-dash variants.
+    var sizeMissing = true;
     var nameTemplate = null;
-    if (!sizeMissing) {
-      nameTemplate = String(modName).split(templateSizeD).join('{SIZE}')
-        .replace(/^\s+|\s+$/g, '');
+    if (modName && templateSizeD) {
+      try {
+        var flexRe = modmSizeFlexRe(templateSizeD);
+        var replaced = String(modName).replace(flexRe, '{SIZE}');
+        if (replaced !== String(modName)) {
+          sizeMissing = false;
+          nameTemplate = replaced.replace(/^\s+|\s+$/g, '');
+        }
+      } catch (e) {
+        sizeMissing = String(modName).indexOf(templateSizeD) === -1;
+        if (!sizeMissing) {
+          nameTemplate = String(modName).split(templateSizeD).join('{SIZE}')
+            .replace(/^\s+|\s+$/g, '');
+        }
+      }
     }
     var tpl = { parentId: parentId,
                 templateSizeD: templateSizeD,
                 sizeMissing: sizeMissing,
                 descTemplate: descHtml,
                 savedAt: new Date().toISOString() };
+    if (cardArticleRaw && MODM_ARTICLE_RE.test(cardArticleRaw)) {
+      tpl.cardArticle = cardArticleRaw;
+    }
     if (nameTemplate) { tpl.nameTemplate = nameTemplate; }
     if (!modmSet(modmTemplateKey(parentId), tpl)) {
       modmStatus('Не удалось записать в localStorage (см. консоль).', true);
@@ -2881,13 +2942,22 @@
     } catch (e) {
       return { html: null, sizeSwapped: false };
     }
-    var oldSize = String(tpl.templateSizeD || '');
-    var newSize = String(row.sizeD || '');
+    var oldSize = modmNormSizeD(tpl.templateSizeD || '');
+    var newSize = modmNormSizeD(row.sizeD || '');
     // (i) First-sentence size: replace inside the first paragraph only.
+    // v1.3.7: dash-tolerant — normalized oldSize ('25-32') also matches
+    // '25 - 32' / en-em-dash variants in the stored description (covers
+    // pre-1.3.7 templates whose PROP[798] carried spaces).
     var firstP = holder.querySelector('p');
     if (firstP && oldSize && newSize) {
-      var ph = firstP.innerHTML.split(oldSize).join(newSize);
-      try { firstP.innerHTML = ph; } catch (e) {}
+      try {
+        var oldRe = modmSizeFlexRe(oldSize);
+        var ph = firstP.innerHTML.replace(oldRe, newSize);
+        try { firstP.innerHTML = ph; } catch (e) {}
+      } catch (e) {
+        var ph2 = firstP.innerHTML.split(String(tpl.templateSizeD || '')).join(newSize);
+        try { firstP.innerHTML = ph2; } catch (e2) {}
+      }
     }
     // F5: verify the replacement actually happened. v1.3.3 (R3c): a no-op
     // is failure — the resulting first <p> must contain the NEW size; if it
@@ -3189,6 +3259,29 @@
       nameTpl.indexOf('{SIZE}') !== -1;
     if (hasNameTpl) {
       var genName = modmBuildName(nameTpl, row.sizeD);
+      // v1.3.7: articul substitution — the template NAME carries the
+      // TEMPLATE card's own articul (tpl.cardArticle, read from PROP[104]
+      // at harvest); the generated NAME must carry the CHOSEN row's
+      // article instead. Exact \b-bounded token replace only (longer digit
+      // runs untouched). Absent tpl.cardArticle or row article → NAME left
+      // as-is + honest note (no silent wrong number).
+      var tplArticle = st && st.tpl && st.tpl.cardArticle
+        ? String(st.tpl.cardArticle) : '';
+      var rowArticle = row && row.article ? String(row.article) : '';
+      var articulNote = '';
+      if (tplArticle && MODM_ARTICLE_RE.test(tplArticle) &&
+          rowArticle && MODM_ARTICLE_RE.test(rowArticle)) {
+        try {
+          var artRe = new RegExp('\\b' + modmEscapeRegExp(tplArticle) + '\\b', 'g');
+          genName = genName.replace(artRe, rowArticle);
+        } catch (e) { /* NAME stays as built */ }
+      } else if (!tplArticle) {
+        articulNote = 'артикул шаблона не записан (PROP[104] был пуст) — ' +
+          'артикул в названии проверьте вручную';
+      } else {
+        articulNote = 'у выбранного размера нет артикула — ' +
+          'артикул в названии проверьте вручную';
+      }
       var curName = modmCurrentName();
       var nameEl = null;
       try {
@@ -3196,6 +3289,11 @@
         if (nameEl && isTemplateNode(nameEl)) { nameEl = null; }
       } catch (e) { nameEl = null; }
       var nameOk = !!nameEl && (curName === genName);
+      var nameNote = !nameEl ? 'строка NAME не найдена в форме'
+        : (nameOk ? 'уже правильное' : '');
+      if (articulNote) {
+        nameNote = nameNote ? (nameNote + ' ' + articulNote) : articulNote;
+      }
       rows.push({
         lockExempt: true,
         alreadyFilled: nameOk,
@@ -3203,8 +3301,7 @@
         item: { field_id: 'NAME',
                 label: 'Название (NAME)', value: genName,
                 confidence: 1, needs_manual_review: !nameEl,
-                note: !nameEl ? 'строка NAME не найдена в форме'
-                      : (nameOk ? 'уже правильное' : '') },
+                note: nameNote },
         snapField: { field_id: 'NAME',
                      label: 'Название (NAME)', type: 'text',
                      value: curName }
