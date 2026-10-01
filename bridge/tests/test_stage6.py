@@ -76,6 +76,45 @@ def test_resolve_category_clamps_breadcrumb_keyword():
     assert hx.resolve_category(payload, REGISTRY, "drills") == "clamps"
 
 
+def test_resolve_category_most_specific_section_text_wins():
+    # real card 332077: listed in both «Нержавеющий крепеж» and
+    # «Хомуты» sections; the shorter (leaf-level) section text wins,
+    # even though fasteners precedes clamps in registry order
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Контент", "Каталоги", "Продукция"],
+        sections=[{"value": "15", "text": ".  . Нержавеющий крепеж"},
+                  {"value": "24", "text": ".  . Хомуты"}])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "clamps"
+
+
+def test_resolve_category_most_specific_section_text_wins_reversed():
+    # same hits, opposite section order: specificity beats position
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Контент", "Каталоги", "Продукция"],
+        sections=[{"value": "24", "text": ".  . Хомуты"},
+                  {"value": "15", "text": ".  . Нержавеющий крепеж"}])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "clamps"
+
+
+def test_resolve_category_section_text_beats_breadcrumb():
+    # breadcrumb matches the earlier registry slug (fasteners), but any
+    # section-text hit wins over a breadcrumb-only hit
+    payload = payload_with(
+        breadcrumb=["Каталог", "Крепёж (болты)"],
+        sections=[{"value": "24", "text": ".  . Хомуты"}])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "clamps"
+
+
+def test_resolve_category_equal_length_section_texts_keep_registry_order():
+    # same-length section texts matching different slugs: registry
+    # order breaks the tie (fasteners precedes clamps)
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Продукция"],
+        sections=[{"value": "24", "text": ". Хомут"},
+                  {"value": "15", "text": ". Болты"}])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "fasteners"
+
+
 def test_resolve_category_section_text_case_insensitive():
     payload = payload_with(
         breadcrumb=["Рабочий стол", "Продукция"],

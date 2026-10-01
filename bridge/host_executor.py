@@ -252,10 +252,14 @@ def resolve_category(payload, registry=None, fallback=None):
 
     (a) exact section-id match: payload category_hint.sections values
         (userscript sends [{value, text}, ...]) against registry
-        section_ids; (b) first registry slug whose breadcrumb_keywords
-        appear in the joined category_hint.breadcrumb text OR the joined
+        section_ids; (b) keyword hit from the MOST SPECIFIC section
+        text: among all (slug, keyword, keyword-source-text) hits in
         sections[].text (e.g. ". . Хомуты" — case-insensitive
-        substring); (c) the PIPELINE_CATEGORY
+        substring), the one whose source text is the SHORTEST wins
+        (leaf-level titles are short); ties keep registry order, and
+        any section-text hit beats a breadcrumb-only hit (the
+        breadcrumb is consulted only when no section text matches,
+        first registry hit wins there); (c) the PIPELINE_CATEGORY
         fallback with a WARNING (covers snapshots without
         category_hint, e.g. old envelopes).
     """
@@ -290,11 +294,15 @@ def resolve_category(payload, registry=None, fallback=None):
                 print("executor: category resolved %s (section-id match)"
                       % slug, flush=True)
                 return slug
-    # (b) breadcrumb + section-text keyword hit (case-insensitive):
-    # the joined breadcrumb text plus the joined sections[].text
-    # (section texts like ". . Хомуты" carry the category when the
-    # breadcrumb is generic admin chrome such as "Рабочий стол ...
-    # Продукция"). First registry slug with a keyword hit wins.
+    # (b) section-text keyword hits first (case-insensitive):
+    # sections[].text entries like ". . Хомуты" carry the category when
+    # the breadcrumb is generic admin chrome such as "Рабочий стол ...
+    # Продукция". Among all (slug, keyword, source-text) hits the one
+    # whose source text is the SHORTEST wins (leaf-level section titles
+    # are short: ". . Хомуты" beats ". . Нержавеющий крепеж"); ties
+    # keep registry order. Any section-text hit beats a breadcrumb-only
+    # hit — the breadcrumb is consulted only when no section text
+    # matches (first registry slug with a keyword hit wins there).
     crumbs = hint.get("breadcrumb", []) or []
     if not isinstance(crumbs, list):
         crumbs = [crumbs]
@@ -302,15 +310,36 @@ def resolve_category(payload, registry=None, fallback=None):
         str(entry.get("text", "")) for entry in sections
         if isinstance(entry, dict) and entry.get("text")
     ]
-    blob = (" ".join(str(crumb) for crumb in crumbs)
-            + " " + " ".join(section_texts)).casefold()
-    if blob.strip() and isinstance(reg, dict):
+    if any(text.strip() for text in section_texts) \
+            and isinstance(reg, dict):
+        best = None  # (source_len, registry_index, slug, keyword)
+        for reg_index, (slug, entry) in enumerate(reg.items()):
+            keywords = entry.get("breadcrumb_keywords", []) \
+                if isinstance(entry, dict) else []
+            for keyword in keywords or []:
+                needle = str(keyword).casefold()
+                if not needle:
+                    continue
+                for source in section_texts:
+                    if needle in source.casefold():
+                        candidate = (len(source), reg_index, slug,
+                                     keyword)
+                        if best is None or (candidate[0], candidate[1]) \
+                                < (best[0], best[1]):
+                            best = candidate
+        if best is not None:
+            print("executor: category resolved %s "
+                  "(keyword %r)" % (best[2], best[3]),
+                  flush=True)
+            return best[2]
+    crumb_blob = " ".join(str(crumb) for crumb in crumbs).casefold()
+    if crumb_blob.strip() and isinstance(reg, dict):
         for slug, entry in reg.items():
             keywords = entry.get("breadcrumb_keywords", []) \
                 if isinstance(entry, dict) else []
             for keyword in keywords or []:
                 needle = str(keyword).casefold()
-                if needle and needle in blob:
+                if needle and needle in crumb_blob:
                     print("executor: category resolved %s "
                           "(keyword %r)" % (slug, keyword),
                           flush=True)
