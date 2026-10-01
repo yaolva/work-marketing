@@ -1,0 +1,220 @@
+{
+  "slug": "clamps",
+  "category": "Хомуты и зажимы",
+  "card_count": 3,
+  "cards": [
+    "Хомут д/труб FRSR 15-19 M8/M10 (3/8\") звукоиз. вставка оц FISCHER CN",
+    "Хомут трубный 107-112 мм M8/M10 Fischer FRSR, оцинкованная сталь",
+    "Хомут трубный со звукоизоляционной вставкой Fischer FRSR, оцинкованная сталь"
+  ],
+  "iblock": {
+    "id": "3",
+    "type": "catalog"
+  },
+  "fields": [
+    {
+      "name": "Бренд",
+      "code": "PROP[32]",
+      "value_type": "element_link",
+      "filled_in": "2/3",
+      "examples": [
+        "Fischer"
+      ]
+    },
+    {
+      "name": "Длина (мм)",
+      "code": "PROP[30]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Рабочая длина (мм)",
+      "code": "PROP[311]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Диаметр (мм)",
+      "code": "PROP[31]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "DIN",
+      "code": "PROP[28]",
+      "value_type": "text",
+      "filled_in": "1/3",
+      "examples": [
+        "4109"
+      ]
+    },
+    {
+      "name": "ГОСТ",
+      "code": "PROP[29]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "ISO",
+      "code": "PROP[332]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Шаг резьбы (мм)",
+      "code": "PROP[80]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Форма головки",
+      "code": "PROP[512]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Единицы измерения",
+      "code": "PROP[33]",
+      "value_type": "select",
+      "filled_in": "2/3",
+      "examples": [
+        "шт"
+      ]
+    },
+    {
+      "name": "Вес (г)",
+      "code": "PROP[49]",
+      "value_type": "unknown",
+      "filled_in": "0/3",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Материал",
+      "code": "PROP[47]",
+      "value_type": "element_link",
+      "filled_in": "2/3",
+      "examples": [
+        "Оцинкованная сталь"
+      ]
+    },
+    {
+      "name": "Полное описание",
+      "code": "DETAIL_TEXT",
+      "value_type": "html_text",
+      "filled_in": "2/3",
+      "examples": [
+        "<p style=\"text-align: justify;\"> Хомут для крепления труб 107-112&nbsp;мм FRSR с гальваническим покрытием толщиной 5–9 мкм (соответствует ASTM B633 SC1). Звукоизолирующая вставка из EPDM не содержит хлоридов и силиконов, соответствует требованиям DIN 4109 по шумоизоляции. Комбинированная резьба гайки позволяет переходить на разные диаметры шпилек (M8 или M10) в рамках одной системы без замены хому …",
+        "<p style=\"text-align: justify;\"> Трубный хомут Fischer FRSR — двухвинтовой двухэлементный крепёж из оцинкованной стали со встроенной звукоизолирующей прокладкой. Он предназначен для монтажа трубопроводов к стенам, перекрытиям и потолкам на резьбовую шпильку: лента охватывает трубу с двух сторон и стягивается двумя винтами, поэтому размер подгоняется прямо по месту, без разборки уже проложенной лин …"
+      ]
+    },
+    {
+      "name": "Особенности товара",
+      "code": "PROP[468]",
+      "value_type": "html_text",
+      "filled_in": "1/3",
+      "examples": [
+        "<ul style=\"text-align: justify;\"> <li style=\"text-align: justify;\">Двухвинтовая конструкция: хомут монтируется и стягивается на уже уложенной трубе, без разрыва линии.</li> <li style=\"text-align: justify;\">Звукоизолирующая EPDM‑вставка не содержит хлоридов и силиконов, снижает передачу шума и вибрации.</li> <li style=\"text-align: justify;\">Соответствует требованиям по звукоизоляции DIN 4109.</li> …"
+      ]
+    },
+    {
+      "name": "Шаблон META KEYWORDS",
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]",
+      "value_type": "template_text",
+      "filled_in": "2/3",
+      "note": "One or more cards still carry the unedited default template placeholder ({=...}); not real keywords.",
+      "examples": [
+        "{=lower this.Name}, купить хомут в крепком",
+        "хомут для труб, трубный хомут, хомут сантехнический"
+      ]
+    },
+    {
+      "name": "Ключевики для поиска",
+      "code": "PROP[506]",
+      "value_type": "html_text",
+      "filled_in": "1/3",
+      "examples": [
+        "хомут трубный fischer frsr оцинкованная сталь хомут для крепления труб двухвинтовой хомут со звукоизолирующей вставкой epdm с комби гайкой м8 м10 для труб водоснабжения отопления канализации для стальных медных полимерных труб монтаж на резьбовую шпильку шумоизоляция труб din 4109 фишер для труб от 11 до 220 мм оцинкованный сантехнический для ремонта и монтажа инженерных сетей"
+      ]
+    }
+  ],
+  "extra_fields": [
+    {
+      "label": "Артикул",
+      "code": "PROP[104]",
+      "value_type": "text",
+      "filled_in": "2/3",
+      "examples": [
+        "534134",
+        "534148"
+      ]
+    },
+    {
+      "label": "В наличии",
+      "code": "PROP[802]",
+      "value_type": "checkbox",
+      "filled_in": "2/3",
+      "examples": [
+        "Y"
+      ]
+    },
+    {
+      "label": "Код товара для поиска",
+      "code": "PROP[555]",
+      "value_type": "text",
+      "filled_in": "3/3",
+      "examples": [
+        "WN00305795",
+        "WN00305788",
+        "WN00147806"
+      ]
+    },
+    {
+      "label": "Отображение остатков",
+      "code": "PROP[644]",
+      "value_type": "checkbox",
+      "filled_in": "3/3",
+      "examples": [
+        "1"
+      ]
+    },
+    {
+      "label": "Тип хомута",
+      "code": "PROP[266]",
+      "value_type": "select",
+      "filled_in": "2/3",
+      "examples": [
+        "Сантехнический"
+      ]
+    },
+    {
+      "label": "Штрих код",
+      "code": "PROP[359]",
+      "value_type": "text",
+      "filled_in": "2/3",
+      "examples": [
+        "4048962230949",
+        "4048962231083"
+      ]
+    }
+  ],
+  "source_hints": {
+    "discovery": "Search engines (mostly Google) — per owner note; she finds her sources via web search.",
+    "domains_in_pages": [],
+    "note": "No supplier/manufacturer/source URLs appear in the saved admin pages (checked DETAIL_TEXT, features and search-keyword fields of all cards); the only URL found is a CDN image host, not a data source, and is deliberately not recorded here."
+  }
+}

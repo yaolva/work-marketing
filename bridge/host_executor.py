@@ -253,8 +253,9 @@ def resolve_category(payload, registry=None, fallback=None):
     (a) exact section-id match: payload category_hint.sections values
         (userscript sends [{value, text}, ...]) against registry
         section_ids; (b) first registry slug whose breadcrumb_keywords
-        appear in the joined category_hint.breadcrumb text
-        (case-insensitive substring); (c) the PIPELINE_CATEGORY
+        appear in the joined category_hint.breadcrumb text OR the joined
+        sections[].text (e.g. ". . Хомуты" — case-insensitive
+        substring); (c) the PIPELINE_CATEGORY
         fallback with a WARNING (covers snapshots without
         category_hint, e.g. old envelopes).
     """
@@ -289,11 +290,20 @@ def resolve_category(payload, registry=None, fallback=None):
                 print("executor: category resolved %s (section-id match)"
                       % slug, flush=True)
                 return slug
-    # (b) breadcrumb keyword hit (case-insensitive, joined crumb text)
+    # (b) breadcrumb + section-text keyword hit (case-insensitive):
+    # the joined breadcrumb text plus the joined sections[].text
+    # (section texts like ". . Хомуты" carry the category when the
+    # breadcrumb is generic admin chrome such as "Рабочий стол ...
+    # Продукция"). First registry slug with a keyword hit wins.
     crumbs = hint.get("breadcrumb", []) or []
     if not isinstance(crumbs, list):
         crumbs = [crumbs]
-    blob = " ".join(str(crumb) for crumb in crumbs).casefold()
+    section_texts = [
+        str(entry.get("text", "")) for entry in sections
+        if isinstance(entry, dict) and entry.get("text")
+    ]
+    blob = (" ".join(str(crumb) for crumb in crumbs)
+            + " " + " ".join(section_texts)).casefold()
     if blob.strip() and isinstance(reg, dict):
         for slug, entry in reg.items():
             keywords = entry.get("breadcrumb_keywords", []) \
@@ -302,7 +312,7 @@ def resolve_category(payload, registry=None, fallback=None):
                 needle = str(keyword).casefold()
                 if needle and needle in blob:
                     print("executor: category resolved %s "
-                          "(breadcrumb keyword %r)" % (slug, keyword),
+                          "(keyword %r)" % (slug, keyword),
                           flush=True)
                     return slug
     # (c) fallback (also covers missing category_hint entirely)

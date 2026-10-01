@@ -27,6 +27,10 @@ BOOT15 = os.path.join(REPO, "knowledge", "bootstrap",
                       "база знаний", "15 удачных примеров заполненных карточек")
 BOOT5 = os.path.join(REPO, "knowledge", "bootstrap",
                      "база знаний", "5 карточек других категорий")
+# Owner-saved clamp card pages (parent + modifications, gitignored admin
+# HTML like the bootstrap dirs above): the evidence source for the
+# "clamps" profile. Files sit directly in the dir (no per-card subdirs).
+CLAMPS_DIR = os.path.join(REPO, "Родитель+модификации")
 OUTDIR = os.path.join(REPO, "knowledge", "categories")
 
 # Admin host/tokens must NEVER reach committed artifacts. The admin host is
@@ -49,6 +53,8 @@ GROUPS = [
     ("hand-tools", "Ручной инструмент и измерения",
      ["Заклепочник", "Пистолет скелетный", "Пресс-клещи",
       "Уровень алюминиевый", "Рулетка", "Штангенциркуль"]),
+    ("clamps", "Хомуты и зажимы",
+     ["хомут", "зажим"]),
     ("misc-consumables", "Разное (расходники, защита, маркировка)",
      ["Корщетка", "Трубка термоусадочная", "Маркер перманентный",
       "Очки монтажника"]),
@@ -254,7 +260,8 @@ def build_profiles(cards):
     assisted = []
     for slug, category, needles in GROUPS:
         members = [c for c in cards
-                   if any(ndl in c["product_name"] for ndl in needles)]
+                   if any(ndl.casefold() in c["product_name"].casefold()
+                          for ndl in needles)]
         assisted.append((slug, category, members))
     assigned = [id(c) for _, _, ms in assisted for c in ms]
     unassigned = [c["product_name"] for c in cards if id(c) not in assigned]
@@ -394,6 +401,11 @@ def main():
     files = []
     for base in (BOOT15, BOOT5):
         files += sorted(glob.glob(os.path.join(base, "*", "*.html")))
+    # Clamp evidence pages live directly in CLAMPS_DIR (no per-card
+    # subdirs); skipped silently when the gitignored dir is absent so
+    # behavior on the bootstrap dirs stays identical.
+    if os.path.isdir(CLAMPS_DIR):
+        files += sorted(glob.glob(os.path.join(CLAMPS_DIR, "*.html")))
     print("pages found: %d" % len(files))
     cards, raws = [], {}
     for path in files:

@@ -28,6 +28,9 @@ REGISTRY = {
     "fasteners": {"category": "Крепёж", "breadcrumb_keywords": ["болт",
                                                                 "крепеж"],
                   "section_ids": ["12"]},
+    "clamps": {"category": "Хомуты и зажимы",
+               "breadcrumb_keywords": ["хомут", "зажим"],
+               "section_ids": []},
 }
 
 
@@ -50,6 +53,44 @@ def test_resolve_category_section_id_hit_beats_breadcrumb():
 def test_resolve_category_breadcrumb_keyword_hit():
     payload = payload_with(breadcrumb=["Каталог", "Крепёж (болты)"])
     assert hx.resolve_category(payload, REGISTRY, "drills") == "fasteners"
+
+
+def test_resolve_category_breadcrumb_only_empty_sections():
+    # breadcrumb-only still resolves when no section texts are present
+    payload = payload_with(breadcrumb=["Каталог", "Крепёж (болты)"],
+                           sections=[])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "fasteners"
+
+
+def test_resolve_category_section_text_hit_for_clamps():
+    # generic admin breadcrumb; the category lives in sections[].text
+    # (real 332077 hint shape, clamp section only)
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Контент", "Каталоги", "Продукция"],
+        sections=[{"value": "24", "text": ".  . Хомуты"}])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "clamps"
+
+
+def test_resolve_category_clamps_breadcrumb_keyword():
+    payload = payload_with(breadcrumb=["Каталог", "Хомуты и зажимы"])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "clamps"
+
+
+def test_resolve_category_section_text_case_insensitive():
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Продукция"],
+        sections=[{"value": "99", "text": ".  . ХОМУТЫ"}])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "clamps"
+
+
+def test_resolve_category_unmatched_sections_fall_back(capsys):
+    # real 332087 hint shape: twistlock section matches no keyword
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Контент", "Каталоги", "Продукция"],
+        sections=[{"value": "840",
+                   "text": ".  . Твистлоки и крепления для контейнеров"}])
+    assert hx.resolve_category(payload, REGISTRY, "drills") == "drills"
+    assert "using fallback drills" in capsys.readouterr().out
 
 
 def test_resolve_category_case_insensitive():
