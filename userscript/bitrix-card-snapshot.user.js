@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.11
+// @version      1.3.12
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,15 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.12 changelog (article internal whitespace + longer vendor codes):
+// article cells are normalized FIRST (all whitespace — spaces/nbsp/tabs —
+// stripped, e.g. '512 12' → '51212'), THEN validated against
+// MODM_ARTICLE_RE, now widened to 4-24 chars (was 4-12) so long vendor
+// codes like 'TR200-220M12HDR41' (17 chars) no longer trip the >10% gate;
+// the normalized string is the stored row.article key, the raw cell text
+// stays in row.articleRaw (only when it differs) for honest display and
+// log lines. Column mapping stays header-driven (article column only) —
+// a numeric sizeD-range-looking cell never reaches this pattern.
 // v1.3.11 changelog (alphanumeric articles + honest gate diagnostics):
 // MODM_ARTICLE_RE widened from /^\d{4,7}$/ to letters+digits (Latin and
 // Cyrillic, optional internal hyphens), 4-12 chars with at least 2 digits
@@ -2230,13 +2239,36 @@
       label: 'Материал (PROP[47])' }
   ];
   // Article-cell rule (article COLUMN only — header-mapped, no other column
-  // is validated against this). Accepts plain-numeric 4-7 (legacy) and
-  // alphanumeric codes: Latin/Cyrillic letters, digits, internal hyphens;
-  // 4-12 chars total with at least 2 digits (guards against junk like
-  // '-', 'x', 'NA', zero-digit strings). Explicit invalid: '-', '—', '×',
-  // empty/nbsp-only, 0-digit values, fewer than 2 digits.
-  var MODM_ARTICLE_RE = /^(?=(?:[^0-9]*[0-9]){2})[A-Za-z\u0400-\u04FF0-9-]{4,12}$/;
+  // is validated against this). The raw cell text is normalized FIRST —
+  // modmNormArticle strips ALL whitespace (spaces/nbsp/tabs), so '512 12'
+  // is the value '51212' — and only the normalized form is validated and
+  // stored (row.article; row.articleRaw keeps the raw text when it
+  // differs, for honest display/messages). Accepts plain-numeric (legacy)
+  // and alphanumeric codes: Latin/Cyrillic letters, digits, internal
+  // hyphens; 4-24 chars AFTER whitespace removal with at least 2 digits
+  // (guards against junk like '-', 'x', 'NA', zero-digit strings; long
+  // vendor codes like 'TR200-220M12HDR41' fit). Explicit invalid:
+  // pure-letter cells ('АБВГД', 'TR'), fewer than 2 digits, '-', '—',
+  // '×', 'x8' (too short), empty/nbsp-only.
+  var MODM_ARTICLE_RE = /^(?=(?:[^0-9]*[0-9]){2})[A-Za-z\u0400-\u04FF0-9-]{4,24}$/;
   var MODM_NUMERIC_RE = /^\d+$/;
+
+  // v1.3.12: article-cell normalization — strip ALL whitespace
+  // (spaces/nbsp/tabs) BEFORE validation. cellText already collapsed runs
+  // to single spaces, so this is the second step: '155 170 6 12' →
+  // '155170612'. Applied ONLY to the article column — never to sizeD/inch.
+  function modmNormArticle(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/[\s\u00a0]+/g, '');
+  }
+
+  // v1.3.12: user-facing article text — the raw cell text when
+  // normalization changed it, otherwise the stored key. Keys and
+  // comparisons always use row.article (normalized).
+  function modmArticleDisplay(r) {
+    if (r && r.articleRaw) { return String(r.articleRaw); }
+    return String((r && r.article) || '');
+  }
 
   // v1.3.7: dash-normalized size form. Collapses '25 - 32' → '25-32',
   // maps en-dash/em-dash/minus (U+2013/U+2014/U+2212) to hyphen-minus and
@@ -2447,15 +2479,19 @@
       return String(tds[idx].textContent || '').replace(/\s+/g, ' ').trim();
     }
     for (var r = 1; r < trs.length; r++) {
-      var article = cellText(trs[r], col.article);
-      if (!article) {
+      var articleRaw = cellText(trs[r], col.article);
+      if (!articleRaw) {
         skipped++;
         skippedDetails.push({ row: r + 1, reason: 'пустой артикул', article: '' });
         continue;
       }
+      // v1.3.12: whitespace INSIDE the article is part of the value —
+      // normalize (strip all whitespace) FIRST, then validate the
+      // normalized form. The normalized string is the stored key.
+      var article = modmNormArticle(articleRaw);
       if (!MODM_ARTICLE_RE.test(article)) {
         skipped++;
-        skippedDetails.push({ row: r + 1, reason: 'артикул не код (4–12 знаков, минимум 2 цифры)', article: article });
+        skippedDetails.push({ row: r + 1, reason: 'артикул не код (4–24 знаков после удаления пробелов, минимум 2 цифры)', article: articleRaw });
         continue;
       }
       // v1.3.3 (R2): empty sizeD rows are dropped here (not in the
@@ -2466,10 +2502,10 @@
       var sizeD = modmNormSizeD(cellText(trs[r], col.sizeD));
       if (!sizeD.trim()) {
         skipped++;
-        skippedDetails.push({ row: r + 1, reason: 'нет диаметра', article: article });
+        skippedDetails.push({ row: r + 1, reason: 'нет диаметра', article: articleRaw });
         continue;
       }
-      out.push({
+      var newRow = {
         article: article,
         type: cellText(trs[r], col.type),
         inch: cellText(trs[r], col.inch),
@@ -2481,7 +2517,11 @@
         heightH: cellText(trs[r], col.h),
         zRaw: cellText(trs[r], col.z),
         loadRaw: cellText(trs[r], col.load)
-      });
+      };
+      // v1.3.12: keep the raw cell text for honest display/messages when
+      // normalization changed it ('512 12' shows raw, keys normalized).
+      if (articleRaw !== article) { newRow.articleRaw = articleRaw; }
+      out.push(newRow);
     }
     return { rows: out, skipped: skipped, skippedDetails: skippedDetails };
   }
@@ -2698,7 +2738,8 @@
           var r = series.sizes[i];
           var opt = document.createElement('option');
           opt.value = r.article;
-          opt.textContent = r.sizeD + ' — артикул ' + r.article;
+          opt.textContent = r.sizeD + ' — артикул ' +
+            modmArticleDisplay(r);
           sel.appendChild(opt);
         }
       }
@@ -2901,6 +2942,8 @@
     // NAME articul substitution at fill time (template token → row article).
     var p104tpl = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
     var cardArticleRaw = p104tpl ? String(p104tpl.value || '').trim() : '';
+    // v1.3.12: same whitespace-strip as the series parser, so a spaced
+    // template articul matches the normalized row key at fill time.
     // v1.3.6: NAME pattern — replace the bare PROP[798] size token wherever
     // it appears in NAME with '{SIZE}' (the ' мм'/nbsp suffix stays in the
     // template; only the numeric part is the placeholder). The M8/M10 bolt
@@ -2932,8 +2975,8 @@
                 sizeMissing: sizeMissing,
                 descTemplate: descHtml,
                 savedAt: new Date().toISOString() };
-    if (cardArticleRaw && MODM_ARTICLE_RE.test(cardArticleRaw)) {
-      tpl.cardArticle = cardArticleRaw;
+    if (cardArticleRaw && MODM_ARTICLE_RE.test(modmNormArticle(cardArticleRaw))) {
+      tpl.cardArticle = modmNormArticle(cardArticleRaw);
     }
     // v1.3.9: inch placeholder — find the template card's own row in the
     // stored parent series (normalized PROP[798] match; legacy rows flow
@@ -3192,7 +3235,7 @@
       var head = document.getElementById('bcf5-head');
       if (head) {
         head.innerHTML = 'Модификация ' + escHtml(row.sizeD) +
-          ' <small>артикул ' + escHtml(row.article) +
+          ' <small>артикул ' + escHtml(modmArticleDisplay(row)) +
           ' · родитель ' + escHtml(st.parentId) + '</small>' +
           '<span id="bcf5-close" title="Закрыть">✕</span>';
         document.getElementById('bcf5-close').onclick = function () {
@@ -3523,15 +3566,17 @@
     }
     // v1.3.6: NAME left the manual list (it is auto-filled when the template
     // carries it); the re-harvest note joins the status when it does not.
-    var statusText = 'Модификация ' + row.sizeD + ' (артикул ' + row.article +
-      '): отметьте нужные и нажмите «Применить отмеченные». ' +
+    var statusText = 'Модификация ' + row.sizeD + ' (артикул ' +
+      modmArticleDisplay(row) + '): отметьте нужные и нажмите «Применить отмеченные». ' +
       'Артикул и остальные привязки (родитель и др.) — вручную. ' +
       'Скрипт никогда не нажимает «Сохранить».';
     if (rows.nameMissing) {
       statusText += ' ' + NAME_MISSING_NOTE;
     }
     overlayStatus(statusText, false);
-    log('mod-master: preview rendered for article ' + row.article);
+    log('mod-master: preview rendered for article ' + row.article +
+      (row.articleRaw && row.articleRaw !== row.article
+        ? ' (raw "' + row.articleRaw + '")' : ''));
   }
 
   function modmApplyOneField(row, done) {
