@@ -33,6 +33,16 @@ REGISTRY = {
                "section_ids": []},
 }
 
+# Twistlocks entry sits FIRST (mirrors knowledge/categories/registry.json):
+# registry order breaks same-source-text ties, so a twistlock section
+# text can never lose to a later slug matching the same text.
+REGISTRY_TW = {
+    "twistlocks": {"category": "Твистлоки и крепления для контейнеров",
+                   "breadcrumb_keywords": ["твистлок"],
+                   "section_ids": []},
+    **REGISTRY,
+}
+
 
 def payload_with(breadcrumb=None, sections=None):
     return {"card_id": "900001",
@@ -130,6 +140,28 @@ def test_resolve_category_unmatched_sections_fall_back(capsys):
                    "text": ".  . Твистлоки и крепления для контейнеров"}])
     assert hx.resolve_category(payload, REGISTRY, "drills") == "drills"
     assert "using fallback drills" in capsys.readouterr().out
+
+
+def test_resolve_category_twistlock_section_text_hit():
+    # real card 332087 hint shape: generic admin breadcrumb, the
+    # category lives in sections[].text
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Контент", "Каталоги", "Продукция"],
+        sections=[{"value": "840",
+                   "text": ".  . Твистлоки и крепления для контейнеров"}])
+    assert hx.resolve_category(payload, REGISTRY_TW, "drills") \
+        == "twistlocks"
+
+
+def test_resolve_category_specificity_wins_over_twistlocks_order():
+    # twistlocks precedes clamps in registry order, but the shorter
+    # (leaf-level) section text still wins
+    payload = payload_with(
+        breadcrumb=["Рабочий стол", "Контент", "Каталоги", "Продукция"],
+        sections=[{"value": "840",
+                   "text": ".  . Твистлоки и крепления для контейнеров"},
+                  {"value": "24", "text": ".  . Хомуты"}])
+    assert hx.resolve_category(payload, REGISTRY_TW, "drills") == "clamps"
 
 
 def test_resolve_category_case_insensitive():

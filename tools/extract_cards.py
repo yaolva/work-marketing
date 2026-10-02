@@ -31,6 +31,10 @@ BOOT5 = os.path.join(REPO, "knowledge", "bootstrap",
 # HTML like the bootstrap dirs above): the evidence source for the
 # "clamps" profile. Files sit directly in the dir (no per-card subdirs).
 CLAMPS_DIR = os.path.join(REPO, "Родитель+модификации")
+# Owner-saved twistlock card pages (5 fully-filled cards, gitignored admin
+# HTML like the dirs above): the evidence source for the "twistlocks"
+# profile. Files sit directly in the dir (no per-card subdirs).
+TWISTLOCKS_DIR = os.path.join(REPO, "5 карточек твистлоки")
 OUTDIR = os.path.join(REPO, "knowledge", "categories")
 
 # Admin host/tokens must NEVER reach committed artifacts. The admin host is
@@ -55,6 +59,8 @@ GROUPS = [
       "Уровень алюминиевый", "Рулетка", "Штангенциркуль"]),
     ("clamps", "Хомуты и зажимы",
      ["хомут", "зажим"]),
+    ("twistlocks", "Твистлоки и крепления для контейнеров",
+     ["твистлок"]),
     ("misc-consumables", "Разное (расходники, защита, маркировка)",
      ["Корщетка", "Трубка термоусадочная", "Маркер перманентный",
       "Очки монтажника"]),
@@ -406,6 +412,11 @@ def main():
     # behavior on the bootstrap dirs stays identical.
     if os.path.isdir(CLAMPS_DIR):
         files += sorted(glob.glob(os.path.join(CLAMPS_DIR, "*.html")))
+    # Twistlock evidence pages live directly in TWISTLOCKS_DIR (no
+    # per-card subdirs); skipped silently when the gitignored dir is
+    # absent so behavior on the other dirs stays identical.
+    if os.path.isdir(TWISTLOCKS_DIR):
+        files += sorted(glob.glob(os.path.join(TWISTLOCKS_DIR, "*.html")))
     print("pages found: %d" % len(files))
     cards, raws = [], {}
     for path in files:

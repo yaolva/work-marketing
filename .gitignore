@@ -33,6 +33,10 @@ knowledge/corrections/*.jsonl
 # chunk: full card HTML with live tokens; used for local re-parse checks).
 Родитель+модификации/
 
+# Saved admin-page copies for the twistlocks category profile (same as
+# above: full card HTML with live tokens; local extraction only).
+5 карточек твистлоки/
+
 # regenerable bytecode
 __pycache__/
 *.pyc
