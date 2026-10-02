@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.9
+// @version      1.3.10
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,11 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.10 changelog (plain <li> in generated descriptions, owner rule):
+// modmBuildDesc post-processes the built HTML: strips
+// style="text-align: justify;" from <li> opening tags ONLY (<p>/<h2>/<ul>
+// keep their justify) — quote/spacing/case variants tolerated, style in any
+// position within the tag; no match → html unchanged (honest).
 // v1.3.9 changelog (inch token from the series row in NAME):
 // series header match for the inch column widened from exact 'размер' to
 // contains-'размер'-and-not-'диаметр' (the real header is 'Размер(inch)',
@@ -3084,7 +3089,18 @@
         try { tds[1].textContent = val; } catch (e) {}
       }
     }
-    return { html: holder.innerHTML, sizeSwapped: sizeSwapped };
+    // v1.3.10: owner rule — plain <li> in generated descriptions: strip
+    // style="text-align: justify;" from <li> opening tags ONLY (<p>/<h2>/
+    // <ul> keep their justify). Quote/spacing/case variants tolerated,
+    // style in any position within the tag; no match → html unchanged.
+    var rawHtml = holder.innerHTML;
+    var cleanHtml = rawHtml.replace(
+      /<li([^<>]*?)\sstyle\s*=\s*(['"])text-align\s*:\s*justify\s*;?\s*\2([^<>]*?)>/gi,
+      '<li$1$3>');
+    if (cleanHtml !== rawHtml) {
+      cleanHtml = cleanHtml.replace(/<li\s+>/gi, '<li>');
+    }
+    return { html: cleanHtml, sizeSwapped: sizeSwapped };
   }
 
   function modmRenderSeriesChooser(list) {

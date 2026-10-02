@@ -55,13 +55,14 @@ Method:
   are ALWAYS proposed, even when the batch carries a non-empty current
   value (rewrite and improve the current text; the owner keeps or discards
   it in the diff preview). Template for each DESCRIPTION value (1500-3000
-  chars total; every <p>, <h2>, <ul> and <li> tag carries
-  style="text-align: justify;" inline): an intro paragraph
+  chars total; every <p>, <h2> and <ul> tag carries
+  style="text-align: justify;" inline, list items are plain <li> with no
+  style attribute): an intro paragraph
   <p style="text-align: justify;">...</p> (what the item is + retail-style
   intro); then <h2 style="text-align: justify;">Сферы применения</h2>
   followed by an UNORDERED list of 5-6 items
   (<ul style="text-align: justify;"> with each item as
-  <li style="text-align: justify;">...</li>); then
+  <li>...</li>); then
   <h2 style="text-align: justify;">Преимущества</h2> with another unordered list of 5-6 items (material, coating,
   standard compliance, etc.); then
   <h2 style="text-align: justify;">Размеры</h2> followed by a single HTML
@@ -98,3 +99,5 @@ Rules (hard):
   listed for identity context.
 - Any doubt -> needs_manual_review=true and an honest confidence <= 0.5.
   A confident item has confidence >= 0.7 AND >= 1 fetched source.
+- In "Polnoe opisanie" / "Osobennosti" fields list items are plain <li> with no style attribute.
+  (В полях Полное описание и Особенности: элементы списков — простой <li>, без атрибута style).
