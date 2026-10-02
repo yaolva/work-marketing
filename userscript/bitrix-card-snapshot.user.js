@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.10
+// @version      1.3.11
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,13 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.11 changelog (alphanumeric articles + honest gate diagnostics):
+// MODM_ARTICLE_RE widened from /^\d{4,7}$/ to letters+digits (Latin and
+// Cyrillic, optional internal hyphens), 4-12 chars with at least 2 digits
+// — letter-prefixed codes like 'NA002027' no longer kill the series;
+// the >10% bad-row gate now lists up to 8 skipped rows (was 5) and, on
+// reject, reports recognized/total counts plus a note to tell the
+// developer what the articles look like (cyrillic/latin/other).
 // v1.3.10 changelog (plain <li> in generated descriptions, owner rule):
 // modmBuildDesc post-processes the built HTML: strips
 // style="text-align: justify;" from <li> opening tags ONLY (<p>/<h2>/<ul>
@@ -2222,7 +2229,13 @@
     { pid: MODM_FIELDS.MATERIAL, kind: 'link',
       label: 'Материал (PROP[47])' }
   ];
-  var MODM_ARTICLE_RE = /^\d{4,7}$/;
+  // Article-cell rule (article COLUMN only — header-mapped, no other column
+  // is validated against this). Accepts plain-numeric 4-7 (legacy) and
+  // alphanumeric codes: Latin/Cyrillic letters, digits, internal hyphens;
+  // 4-12 chars total with at least 2 digits (guards against junk like
+  // '-', 'x', 'NA', zero-digit strings). Explicit invalid: '-', '—', '×',
+  // empty/nbsp-only, 0-digit values, fewer than 2 digits.
+  var MODM_ARTICLE_RE = /^(?=(?:[^0-9]*[0-9]){2})[A-Za-z\u0400-\u04FF0-9-]{4,12}$/;
   var MODM_NUMERIC_RE = /^\d+$/;
 
   // v1.3.7: dash-normalized size form. Collapses '25 - 32' → '25-32',
@@ -2442,7 +2455,7 @@
       }
       if (!MODM_ARTICLE_RE.test(article)) {
         skipped++;
-        skippedDetails.push({ row: r + 1, reason: 'артикул не 4–7 цифр', article: article });
+        skippedDetails.push({ row: r + 1, reason: 'артикул не код (4–12 знаков, минимум 2 цифры)', article: article });
         continue;
       }
       // v1.3.3 (R2): empty sizeD rows are dropped here (not in the
@@ -2808,12 +2821,15 @@
     // table rows are bad; otherwise store with a per-row warning list.
     var totalRows = parsed.rows.length + parsed.skipped;
     if (totalRows > 0 && parsed.skipped / totalRows > 0.10) {
-      var badList = parsed.skippedDetails.slice(0, 5).map(function (d) {
+      var badList = parsed.skippedDetails.slice(0, 8).map(function (d) {
         return 'строка ' + d.row + ' (' + (d.article || d.reason) + ')';
       }).join('; ');
       modmStatus('Слишком много плохих строк: ' + parsed.skipped + ' из ' +
         totalRows + ' (>10%): ' + badList +
-        (parsed.skipped > 5 ? '…' : '') + '. Проверьте таблицу родителя.', true);
+        (parsed.skipped > 8 ? '…' : '') + '. Проверьте таблицу родителя. ' +
+        'Распознано ' + parsed.rows.length + ' из ' + totalRows + ' строк — ' +
+        'если значения в таблице корректны, напишите разработчику ' +
+        '(что за артикулы, кириллица/латиница/прочее).', true);
       warn('mod-master: series rejected, bad-row ratio ' +
         parsed.skipped + '/' + totalRows);
       return;
@@ -2833,11 +2849,11 @@
     modmRefreshInfo();
     var msg = 'Серия записана: ' + parsed.rows.length + ' размеров.';
     if (parsed.skipped) {
-      var warnList = parsed.skippedDetails.slice(0, 5).map(function (d) {
+      var warnList = parsed.skippedDetails.slice(0, 8).map(function (d) {
         return 'строка ' + d.row + ' (' + (d.article || d.reason) + ')';
       }).join('; ');
       msg += ' Пропущено строк: ' + parsed.skipped + ': ' + warnList +
-        (parsed.skipped > 5 ? '…' : '');
+        (parsed.skipped > 8 ? '…' : '');
       warn('mod-master: series stored with skipped rows: ' +
         JSON.stringify(parsed.skippedDetails));
     }
