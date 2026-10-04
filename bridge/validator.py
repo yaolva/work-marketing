@@ -15,6 +15,11 @@ Rules (MAP.md Stage 4):
   4. Items with an empty value carry no proposal and are dropped.
   5. Items whose field_id exists nowhere in the snapshot (hallucinated
      field) are forced into needs_manual_review=true.
+  6. The features field (PROP[468] "Osobennosti") must read as a short
+     feature list, not a second description: a rich-text features value
+     containing <h2>/<table> or longer than 1500 chars is forced into
+     needs_manual_review=true with an explanatory note (soft flag — kept
+     in the output for human review, never stripped or dropped).
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -135,6 +140,47 @@ def is_locked(field_id, label="", snapshot_locked=False):
     return _label_is_locked(label)
 
 
+# Features-field guard (rule 6): the draft prompt used to lump PROP[468]
+# "Osobennosti" with DETAIL_TEXT, so the model sometimes returns a full
+# description clone (intro <p> + <h2> sections + table) instead of the
+# short feature list. Soft flag only — kept for human review.
+FEATURES_PROP_KEY = "PROP[468]"
+FEATURES_MAX_CHARS = 1500
+FEATURES_REVIEW_REASON = "features_looks_like_description"
+FEATURES_REVIEW_NOTE = ("Особенности не похожи на список — "
+                        "похоже на описание; проверьте вручную")
+
+# Snapshot/contract markers of a rich-text (HTML-editor) field: the
+# userscript reports visual-editor textareas as type "textarea", the
+# category profile uses value_type "html_text".
+_RICH_TYPE_NAMES = frozenset({"textarea", "html", "html_text", "richtext",
+                              "rich_text"})
+
+
+def _is_rich_type(field_type):
+    text = str(field_type or "").casefold()
+    if not text:
+        return False
+    if text in _RICH_TYPE_NAMES:
+        return True
+    return "html" in text or "rich" in text
+
+
+def is_features_field(field_id, label=""):
+    """True for the PROP[468] "Osobennosti" features field.
+
+    Matches the canonical PROP key (PROP[468][n0] -> PROP[468]), the
+    mangled snapshot form (PROP_468__...), or a normalized label
+    containing "особенност".
+    """
+    if isinstance(field_id, str) and field_id.strip():
+        if normalize_prop_key(field_id) == FEATURES_PROP_KEY:
+            return True
+        if "PROP_468" in field_id:
+            return True
+    return "особенност" in _normalize_label(label)
+
+
 def _as_list(value):
     if value is None:
         return []
@@ -146,16 +192,19 @@ def _as_list(value):
 def build_field_index(snapshot=None, profile=None):
     """Index fillable fields by snapshot field_id.
 
-    Returns {field_id: {"locked": bool, "is_select": bool,
+    Returns {field_id: {"locked": bool, "is_select": bool, "is_rich": bool,
                         "options": [raw option strings]}}.
     Option sources: snapshot <select> options (value + text) first,
-    category-profile examples as fallback.
+    category-profile examples as fallback. Rich-text basis: snapshot
+    "textarea"/"html" types first, category-profile "html_text"
+    value_type as fallback.
     """
     index = {}
 
     def ensure(field_id):
         return index.setdefault(field_id, {"locked": False,
                                            "is_select": False,
+                                           "is_rich": False,
                                            "options": []})
 
     fields = []
@@ -173,6 +222,8 @@ def build_field_index(snapshot=None, profile=None):
         entry["locked"] = is_locked(field_id, field.get("label", ""),
                                     bool(field.get("locked")))
         field_type = str(field.get("type") or "")
+        if _is_rich_type(field_type):
+            entry["is_rich"] = True
         if field_type.startswith("select"):
             entry["is_select"] = True
             for option in _as_list(field.get("options")):
@@ -210,6 +261,8 @@ def build_field_index(snapshot=None, profile=None):
                 entry = ensure(field_id)
                 if value_type == "select":
                     entry["is_select"] = True
+                if _is_rich_type(value_type):
+                    entry["is_rich"] = True
                 for example in _as_list(field.get("examples")):
                     if example is not None and str(example).strip():
                         option = str(example)
@@ -340,6 +393,21 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
                 reasons.append("select_options_unknown")
             elif any(_norm(value) not in options for value in values):
                 reasons.append("select_value_not_in_options")
+
+        # Rule 6 (soft flag, never a strip/drop): a rich-text features
+        # value shaped like a full description (<h2> sections, <table>,
+        # or over-length) stays in the output but goes to human review.
+        # Genuinely absent values never reach this point (dropped above).
+        value = item.get("value")
+        if (isinstance(value, str) and is_features_field(field_id, label)
+                and known is not None and known.get("is_rich")):
+            lowered = value.casefold()
+            if ("<h2" in lowered or "<table" in lowered
+                    or len(value) > FEATURES_MAX_CHARS):
+                reasons.append(FEATURES_REVIEW_REASON)
+                existing_note = str(item.get("note") or "").strip()
+                item["note"] = ((existing_note + " | " + FEATURES_REVIEW_NOTE)
+                                if existing_note else FEATURES_REVIEW_NOTE)
 
         item["confidence"] = _coerce_confidence(item.get("confidence"))
         if reasons:

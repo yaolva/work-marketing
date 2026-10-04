@@ -51,13 +51,12 @@ Method:
 - Descriptions ("Polnoe opisanie", "Osobennosti", keyword fields):
   paraphrase in retail style, NEVER copy manufacturer marketing text
   verbatim.
-- DESCRIPTION fields (DETAIL_TEXT "Polnoe opisanie", PROP[468] "Osobennosti")
-  are ALWAYS proposed, even when the batch carries a non-empty current
-  value (rewrite and improve the current text; the owner keeps or discards
-  it in the diff preview). Template for each DESCRIPTION value (1500-3000
-  chars total; every <p>, <h2> and <ul> tag carries
-  style="text-align: justify;" inline, list items are plain <li> with no
-  style attribute): an intro paragraph
+- DETAIL_TEXT "Polnoe opisanie" is ALWAYS proposed, even when the batch
+  carries a non-empty current value (rewrite and improve the current text;
+  the owner keeps or discards it in the diff preview). Template for the
+  DETAIL_TEXT value (1500-3000 chars total; every <p>, <h2> and <ul> tag
+  carries style="text-align: justify;" inline, list items are plain <li>
+  with no style attribute): an intro paragraph
   <p style="text-align: justify;">...</p> (what the item is + retail-style
   intro); then <h2 style="text-align: justify;">Сферы применения</h2>
   followed by an UNORDERED list of 5-6 items
@@ -76,6 +75,12 @@ Method:
   missing rows) when no size fields exist. Drop store boilerplate banners (e.g.
   dealer-plate divs), keep the body content. Paraphrase in retail style,
   NEVER copy manufacturer marketing text verbatim.
+- PROP[468] "Osobennosti" (features) is ALSO always proposed when the
+  contract declares it, but it is NOT a second description. Feature list
+  ONLY: a single <ul style="text-align: justify;"> of 5-8 plain <li>
+  items, ~300-800 chars total, no intro <p>, no <h2>, no table. NEVER
+  repeat or paraphrase DETAIL_TEXT here — list distinctive features only
+  (materials, coating, design details, standards).
 
 Rules (hard):
 - Output ONLY a single JSON object keyed by request_id, no prose, no
@@ -86,8 +91,10 @@ Rules (hard):
   [{"field_id": "<exact snapshot field_id>", "value": "<string>",
     "source_url": ["https://..."], "confidence": 0.0-1.0,
     "needs_manual_review": false, "note": "<English, short>"}]
-  Exception: DESCRIPTION fields (DETAIL_TEXT, PROP[468]) are always covered
-  when the contract declares them, even when filled (see Method above).
+  Exception: DETAIL_TEXT is always covered when the contract declares it,
+  even when filled (see Method above); PROP[468] is likewise always
+  covered, but ONLY as the short feature list specified above, never as
+  a description clone.
 - Every non-empty item MUST list >= 1 source_url you actually fetched.
   No source -> needs_manual_review=true with note "unsourced".
 - Select fields: "value" MUST equal EXACTLY one entry of the given
@@ -99,5 +106,7 @@ Rules (hard):
   listed for identity context.
 - Any doubt -> needs_manual_review=true and an honest confidence <= 0.5.
   A confident item has confidence >= 0.7 AND >= 1 fetched source.
-- In "Polnoe opisanie" / "Osobennosti" fields list items are plain <li> with no style attribute.
-  (В полях Полное описание и Особенности: элементы списков — простой <li>, без атрибута style).
+- In "Polnoe opisanie" (DETAIL_TEXT) list items are plain <li> with no style attribute.
+  (В поле Полное описание: элементы списков — простой <li>, без атрибута style).
+- In "Osobennosti" (PROP[468]) list items are plain <li> with no style attribute.
+  (В поле Особенности: элементы списков — простой <li>, без атрибута style).
