@@ -157,6 +157,14 @@
       ]
     },
     {
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+      "value_type": "template_text"
+    },
+    {
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]",
+      "value_type": "template_text"
+    },
+    {
       "name": "Ключевики для поиска",
       "code": "PROP[506]",
       "value_type": "html_text",

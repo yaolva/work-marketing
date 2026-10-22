@@ -13,7 +13,9 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from validator import (  # noqa: E402
+    FEATURES_FIRST_LI_REVIEW_NOTE,
     FEATURES_REVIEW_NOTE,
+    FEATURES_SIZE_REVIEW_NOTE,
     is_features_field,
     validate_fill_plan,
 )
@@ -53,7 +55,8 @@ def test_features_with_h2_sections_flagged_for_review():
     value = (
         '<p style="text-align: justify;">Бур — инструмент для сверления.</p>'
         '<h2 style="text-align: justify;">Преимущества</h2>'
-        '<ul style="text-align: justify;"><li>Прочный</li></ul>'
+        '<ul style="text-align: justify;">'
+        '<li>Применяется для сверления металла.</li></ul>'
         '<table border="1"><tr><td>Диаметр, мм</td><td>8</td></tr></table>'
     )
     result = validate_fill_plan({"items": [features_item(value)]},
@@ -62,14 +65,18 @@ def test_features_with_h2_sections_flagged_for_review():
     item = result["items"][0]
     assert item["needs_manual_review"] is True
     assert FEATURES_REVIEW_NOTE in item["note"]
+    assert FEATURES_SIZE_REVIEW_NOTE in item["note"]
     forced = result["forced_review"]
     assert len(forced) == 1
-    assert forced[0]["reasons"] == ["features_looks_like_description"]
+    assert forced[0]["reasons"] == ["features_looks_like_description",
+                                   "features_contains_sizes"]
 
 
 def test_features_with_table_only_flagged_for_review():
-    value = ('<ul style="text-align: justify;"><li>Прочный</li></ul>'
-             '<table border="1"><tr><td>Длина, мм</td><td>100</td></tr></table>')
+    value = ('<ul style="text-align: justify;">'
+             '<li>Применяется для сверления металла.</li></ul>'
+             '<table border="1"><tr><td>Материал</td>'
+             '<td>Сталь</td></tr></table>')
     assert len(value) < 1500  # isolate the tag branch, not the length one
     result = validate_fill_plan({"items": [features_item(value)]},
                                 SNAPSHOT, PROFILE)
@@ -90,7 +97,7 @@ def test_overlong_features_without_tags_flagged_for_review():
 
 def test_plain_feature_list_passes():
     value = ('<ul style="text-align: justify;">'
-             "<li>Твёрдосплавные напайки ВК8.</li>"
+             "<li>Применяется для сверления металла.</li>"
              "<li>Подточка главной режущей кромки.</li>"
              "<li>Хвостовик SDS-plus для перфораторов.</li>"
              "<li>Соответствует ГОСТ 22736-77.</li>"
@@ -107,7 +114,8 @@ def test_valid_1200char_feature_list_passes():
     n = 0
     while True:
         n += 1
-        value = ('<ul style="text-align: justify;">' +
+        value = ('<ul style="text-align: justify;">'
+                 "<li>Применяется для работ по металлу.</li>" +
                  "".join(chunk % i for i in range(n)) + "</ul>")
         if len(value) >= 1200:
             break
@@ -147,3 +155,82 @@ def test_is_features_field_matching():
     assert is_features_field("PROP[999][n0]", "Особенности") is True
     assert is_features_field("PROP[31][n0]", "Диаметр (мм)") is False
     assert is_features_field("DETAIL_TEXT", "Полное описание") is False
+
+
+def sized_features_item(second_li):
+    """First <li> carries the purpose prefix (rule 8 clean); the size
+    under test sits in the second <li>, isolating the rule 7 branch."""
+    return features_item(
+        '<ul style="text-align: justify;">'
+        "<li>Применяется для фиксации контейнеров.</li>"
+        "<li>%s</li></ul>" % second_li)
+
+
+def test_features_unit_sizes_flagged_for_review():
+    """Unit-adjacent numbers (rule 7) -> soft flag, kept."""
+    for second_li in ("Диаметр 8 мм для точной посадки.",
+                      "Длина 100 мм, укороченный хвостовик.",
+                      "Стенка толщиной 12 мм."):
+        result = validate_fill_plan(
+            {"items": [sized_features_item(second_li)]}, SNAPSHOT, PROFILE)
+        assert len(result["items"]) == 1  # kept, not stripped/dropped
+        item = result["items"][0]
+        assert item["needs_manual_review"] is True
+        assert FEATURES_SIZE_REVIEW_NOTE in item["note"]
+        forced = result["forced_review"]
+        assert len(forced) == 1
+        assert forced[0]["reasons"] == ["features_contains_sizes"]
+
+
+def test_features_thread_codes_flagged_for_review():
+    """Thread codes (rule 7) -> soft flag, kept."""
+    for second_li in ("Резьбовой хвостовик М8 под патрон.",
+                      "Комплектуется болтами М6х20."):
+        result = validate_fill_plan(
+            {"items": [sized_features_item(second_li)]}, SNAPSHOT, PROFILE)
+        assert result["items"][0]["needs_manual_review"] is True
+        assert result["forced_review"][0]["reasons"] == [
+            "features_contains_sizes"]
+
+
+def test_features_standards_and_plain_counts_pass():
+    """DIN/ГОСТ/ISO numbers and plain counts are NOT sizes (rule 7)."""
+    value = ('<ul style="text-align: justify;">'
+             "<li>Применяется для сверления металла.</li>"
+             "<li>Соответствует DIN 933.</li>"
+             "<li>Изготовлено по ГОСТ 22787-88.</li>"
+             "<li>Контроль по ISO 9001, набор из 7 штук.</li>"
+             "</ul>")
+    result = validate_fill_plan({"items": [features_item(value)]},
+                                SNAPSHOT, PROFILE)
+    assert result["items"][0]["needs_manual_review"] is False
+    assert result["forced_review"] == []
+
+
+def test_features_first_li_wrong_prefix_flagged_for_review():
+    """First <li> without the purpose prefix (rule 8) -> soft flag."""
+    value = ('<ul style="text-align: justify;">'
+             "<li>Предназначен для фиксации контейнеров.</li>"
+             "<li>Сталь с защитным покрытием.</li>"
+             "</ul>")
+    result = validate_fill_plan({"items": [features_item(value)]},
+                                SNAPSHOT, PROFILE)
+    assert len(result["items"]) == 1  # kept, not stripped/dropped
+    item = result["items"][0]
+    assert item["needs_manual_review"] is True
+    assert FEATURES_FIRST_LI_REVIEW_NOTE in item["note"]
+    forced = result["forced_review"]
+    assert len(forced) == 1
+    assert forced[0]["reasons"] == ["features_first_li_no_purpose"]
+
+
+def test_features_first_li_correct_prefix_passes():
+    """First <li> starting with the purpose prefix (rule 8) stays clean."""
+    value = ('<ul style="text-align: justify;">'
+             "<li>Применяется для фиксации контейнеров.</li>"
+             "<li>Сталь с защитным покрытием.</li>"
+             "</ul>")
+    result = validate_fill_plan({"items": [features_item(value)]},
+                                SNAPSHOT, PROFILE)
+    assert result["items"][0]["needs_manual_review"] is False
+    assert result["forced_review"] == []

@@ -476,3 +476,71 @@ def test_process_batch_attaches_brand_id_from_dict(monkeypatch, tmp_path):
     assert known["brand_ids_attached"] == 1
     assert "value_id" not in unknown["fill_plan"]["items"][0]
     assert unknown["brand_ids_attached"] == 0
+
+
+META_CONTRACT_PROFILE = {
+    "fields": [
+        # Code-only entries (no name/label): the [INHERITED] checkbox
+        # twins share the TEMPLATE rows' labels, so label-based matching
+        # would drag them into the batch. Code-only keeps them out.
+        {"code": "IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+         "value_type": "template_text"},
+        {"code": "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]",
+         "value_type": "template_text"},
+    ],
+}
+
+
+def meta_seo_snapshot():
+    """Real-card SEO rows (card 332824 shapes): TEMPLATE textareas plus
+    the [INHERITED] checkbox twins carrying the SAME labels, plus an
+    unlocked empty-label row."""
+    return {"card_id": "332824", "fields": [
+        {"label": "Шаблон META TITLE",
+         "field_id": "IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+         "type": "textarea", "options": None,
+         "value": " купить в Москве", "locked": False},
+        {"label": "Шаблон META TITLE",
+         "field_id": "IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][INHERITED]",
+         "type": "checkbox", "options": None, "value": True,
+         "locked": False},
+        {"label": "Шаблон META DESCRIPTION",
+         "field_id":
+             "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]",
+         "type": "textarea", "options": None,
+         "value": "Быстрая доставка по РФ. Звоните 8-800-333-21-68",
+         "locked": False},
+        {"label": "Шаблон META DESCRIPTION",
+         "field_id":
+             "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][INHERITED]",
+         "type": "checkbox", "options": None, "value": True,
+         "locked": False},
+        {"label": "",
+         "field_id": "CAT_BASE_PRICE_0",
+         "type": "text", "options": None, "value": "", "locked": False},
+    ]}
+
+
+def test_contract_sets_skips_code_only_entries_for_labels():
+    """A profile entry with no name/label must not plant an empty-string
+    label in the contract set (the real snapshot carries 22 unlocked
+    empty-label rows that must never match)."""
+    codes, labels = hx._contract_sets(META_CONTRACT_PROFILE)
+    assert codes == {"IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+                     "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION]"
+                     "[TEMPLATE]"}
+    assert labels == set()
+    assert "" not in labels
+
+
+def test_batch_fields_keeps_meta_templates_excludes_inherited():
+    kept = hx.batch_fields(meta_seo_snapshot(), META_CONTRACT_PROFILE)
+    ids = [f["field_id"] for f in kept]
+    assert ("IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]" in ids)
+    assert ("IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]"
+            in ids)
+    assert ("IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][INHERITED]"
+            not in ids)
+    assert ("IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][INHERITED]"
+            not in ids)
+    assert "CAT_BASE_PRICE_0" not in ids  # empty label never matches

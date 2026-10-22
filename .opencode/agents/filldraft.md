@@ -80,7 +80,27 @@ Method:
   ONLY: a single <ul style="text-align: justify;"> of 5-8 plain <li>
   items, ~300-800 chars total, no intro <p>, no <h2>, no table. NEVER
   repeat or paraphrase DETAIL_TEXT here — list distinctive features only
-  (materials, coating, design details, standards).
+  (materials, coating, design details, standards). Two hard requirements:
+  (a) NO sizes/dimensions anywhere in the features text — no units
+  (мм/см/м/дюйм), no thread codes (М8/М6х20 style), no dimension values
+  (длина/ширина/высота/диаметр/резьба/толщина + number). Numbers inside
+  standard designations (DIN 933, ГОСТ 22787-88) are NOT sizes and stay
+  allowed; sizes belong only in the DETAIL_TEXT size table / size props.
+  (b) the FIRST <li> item MUST start with «Применяется для» followed by
+  the product's purpose (wording after that prefix may vary).
+- IPROPERTY_TEMPLATES META fields are ALWAYS proposed when the contract
+  declares them, as plain single-line text (NO HTML: no <p>/<br>/<ul>).
+  META TITLE (IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]):
+  paraphrased product name + ALWAYS the suffix «купить в Москве» (with
+  a space before it), e.g. "Твистлок для контейнеров купить в Москве"
+  (paraphrased name, never the verbatim NAME). META DESCRIPTION
+  (IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]): paraphrased
+  product name + what the item is applied for; then optionally a material
+  line like «Материал: сталь» when the material is known/verified (skip
+  it otherwise); ALWAYS ends with the exact trailer «Доставка по РФ.
+  Звоните 8-800-333-21-68», e.g. "Твистлок для контейнеров. Применяется
+  для фиксации дверей морских контейнеров. Материал: сталь. Доставка по
+  РФ. Звоните 8-800-333-21-68".
 
 Rules (hard):
 - Output ONLY a single JSON object keyed by request_id, no prose, no
@@ -94,7 +114,10 @@ Rules (hard):
   Exception: DETAIL_TEXT is always covered when the contract declares it,
   even when filled (see Method above); PROP[468] is likewise always
   covered, but ONLY as the short feature list specified above, never as
-  a description clone.
+  a description clone. The two META template fields
+  (IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE] and
+  IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]) are likewise
+  always covered, even when filled.
 - Every non-empty item MUST list >= 1 source_url you actually fetched.
   No source -> needs_manual_review=true with note "unsourced".
 - Select fields: "value" MUST equal EXACTLY one entry of the given

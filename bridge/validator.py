@@ -20,6 +20,22 @@ Rules (MAP.md Stage 4):
      containing <h2>/<table> or longer than 1500 chars is forced into
      needs_manual_review=true with an explanatory note (soft flag — kept
      in the output for human review, never stripped or dropped).
+   7. The features field must not contain sizes/dimensions: a number
+     adjacent to a unit (mm/cm/m/inch), a thread code (M8 / M6x20
+     style), or a dimension word (diameter/length/width/height/thread/
+     thickness/size) sharing a sentence with a digit. Numbers inside
+     standard designations (DIN 933, GOST 22787-88, ISO 9001) and plain
+     counts are NOT sizes. Soft flag with rule-6 mechanics.
+   8. The first <li> of the features field must start with the purpose
+     prefix (the product's purpose). Soft flag with rule-6 mechanics;
+     only checked when the value contains <li>.
+   9. The META TITLE template field
+     (IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]) must end with
+     the title suffix; the META DESCRIPTION template field
+     (IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]) must
+     end with the delivery trailer. Matching is by exact field_id (the
+     [INHERITED] checkbox twins never match). Soft flags with rule-6
+     mechanics.
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -150,6 +166,90 @@ FEATURES_REVIEW_REASON = "features_looks_like_description"
 FEATURES_REVIEW_NOTE = ("Особенности не похожи на список — "
                         "похоже на описание; проверьте вручную")
 
+# Features size guard (rule 7): sizes/dimensions belong in the
+# DETAIL_TEXT size table and size props, never in PROP[468]. Soft flag
+# only — kept for human review.
+FEATURES_SIZE_REVIEW_REASON = "features_contains_sizes"
+FEATURES_SIZE_REVIEW_NOTE = ("В Особенностях не должно быть размеров — "
+                             "проверьте вручную")
+# Features first-item guard (rule 8): the first <li> states the
+# product's purpose. Soft flag only — kept for human review.
+FEATURES_FIRST_LI_PREFIX = "Применяется для"
+FEATURES_FIRST_LI_REVIEW_REASON = "features_first_li_no_purpose"
+FEATURES_FIRST_LI_REVIEW_NOTE = ("Первый пункт Особенностей должен "
+                                 "начинаться с «Применяется для» — "
+                                 "проверьте вручную")
+# META template guards (rule 9): exact trailer/suffix match, compared
+# case-insensitively with trailing whitespace ignored. Soft flags only.
+META_TITLE_CODE = "IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]"
+META_TITLE_SUFFIX = "купить в Москве"
+META_TITLE_REVIEW_REASON = "meta_title_missing_suffix"
+META_TITLE_REVIEW_NOTE = ("META TITLE должен заканчиваться на "
+                          "«купить в Москве»")
+META_DESCRIPTION_CODE = \
+    "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]"
+META_DESCRIPTION_TRAILER = "Доставка по РФ. Звоните 8-800-333-21-68"
+META_DESCRIPTION_REVIEW_REASON = "meta_description_missing_trailer"
+META_DESCRIPTION_REVIEW_NOTE = ("META DESCRIPTION должен заканчиваться "
+                                "на «Доставка по РФ. "
+                                "Звоните 8-800-333-21-68»")
+
+# Tag stripper for size/prefix checks: attribute quotes (border="1")
+# must not read as inch marks, so checks run on tag-free text.
+_TAG_RE = re.compile(r"<[^>]*>")
+# Number directly followed by a unit: 8 мм, 100мм, 12 см, 5 м, 3 дюйма.
+_SIZE_UNIT_RE = re.compile(
+    r"\d\s*(мм|см|мкм|м|дюйм(?:ов|а|ы)?|inch(?:es)?)\b", re.IGNORECASE)
+# Inch marks in tag-free text: 12", 1/2″ (attribute quotes are gone).
+_SIZE_INCH_RE = re.compile(r"\d\s*[\"″]")
+# Thread codes: М8, M10, М6х20 (Cyrillic/Latin M, x, ×). The leading
+# word boundary keeps grades like Р6М5 and words like "дом 8" out:
+# their М is word-internal, and only whitespace may sit between М
+# and the digits (so "номер 05" does not match either).
+_THREAD_RE = re.compile(r"\b[мm]\s*\d+(?:\s*[хx×]\s*\d+)?",
+                        re.IGNORECASE)
+# Dimension words that need a digit in the same sentence to count.
+_DIM_WORD_RE = re.compile(
+    r"диаметр|длина|ширина|высота|резьба|толщина|размер", re.IGNORECASE)
+# Standard designations are NOT sizes: stripped from a sentence before
+# the dimension-word + digit check (DIN 933, ГОСТ 22787-88, ISO 9001).
+_STANDARD_RE = re.compile(r"\b(?:din|гост|iso)\s*[\d\-/]+", re.IGNORECASE)
+_DIGIT_RE = re.compile(r"\d")
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?…;\n]+")
+# First list item, inner HTML captured for tag stripping.
+_FIRST_LI_RE = re.compile(r"<li[^>]*>(.*?)</li>",
+                           re.IGNORECASE | re.DOTALL)
+_NBSP_RE = re.compile(r"&nbsp;|&#160;", re.IGNORECASE)
+
+
+def _strip_tags(value):
+    """Tag-free text for size/prefix checks (attributes dropped)."""
+    return _TAG_RE.sub(" ", str(value))
+
+
+def _features_has_sizes(value):
+    """True when tag-free features text carries a size/dimension."""
+    text = _strip_tags(value)
+    if _SIZE_UNIT_RE.search(text) or _SIZE_INCH_RE.search(text):
+        return True
+    if _THREAD_RE.search(text):
+        return True
+    for sentence in _SENTENCE_SPLIT_RE.split(text):
+        clean = _STANDARD_RE.sub(" ", sentence)
+        if _DIM_WORD_RE.search(clean) and _DIGIT_RE.search(clean):
+            return True
+    return False
+
+
+def _features_first_li_text(value):
+    """Inner text of the first <li>...</li>, or None when absent."""
+    match = _FIRST_LI_RE.search(str(value))
+    if not match:
+        return None
+    text = _strip_tags(match.group(1))
+    text = _NBSP_RE.sub(" ", text)
+    return text.strip()
+
 # Snapshot/contract markers of a rich-text (HTML-editor) field: the
 # userscript reports visual-editor textareas as type "textarea", the
 # category profile uses value_type "html_text".
@@ -179,6 +279,34 @@ def is_features_field(field_id, label=""):
         if "PROP_468" in field_id:
             return True
     return "особенност" in _normalize_label(label)
+
+
+def is_meta_title_field(field_id):
+    """True for the META TITLE template field only, by exact field_id.
+
+    The [INHERITED] checkbox twin shares the label but never matches:
+    matching is code-only on purpose.
+    """
+    return (isinstance(field_id, str)
+            and field_id.strip() == META_TITLE_CODE)
+
+
+def is_meta_description_field(field_id):
+    """True for the META DESCRIPTION template field only (same exclusion)."""
+    return (isinstance(field_id, str)
+            and field_id.strip() == META_DESCRIPTION_CODE)
+
+
+def _flag_soft(item, reasons, reason, note):
+    """Attach a soft flag: reason string + pipe-joined RU note.
+
+    The value is always kept; needs_manual_review is set by the caller
+    once all guards have run.
+    """
+    reasons.append(reason)
+    existing_note = str(item.get("note") or "").strip()
+    item["note"] = ((existing_note + " | " + note)
+                    if existing_note else note)
 
 
 def _as_list(value):
@@ -404,10 +532,37 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
             lowered = value.casefold()
             if ("<h2" in lowered or "<table" in lowered
                     or len(value) > FEATURES_MAX_CHARS):
-                reasons.append(FEATURES_REVIEW_REASON)
-                existing_note = str(item.get("note") or "").strip()
-                item["note"] = ((existing_note + " | " + FEATURES_REVIEW_NOTE)
-                                if existing_note else FEATURES_REVIEW_NOTE)
+                _flag_soft(item, reasons, FEATURES_REVIEW_REASON,
+                           FEATURES_REVIEW_NOTE)
+            # Rule 7 (soft flag): no sizes/dimensions in features.
+            if _features_has_sizes(value):
+                _flag_soft(item, reasons, FEATURES_SIZE_REVIEW_REASON,
+                           FEATURES_SIZE_REVIEW_NOTE)
+            # Rule 8 (soft flag): first <li> states the purpose.
+            if "<li" in lowered:
+                first_li = _features_first_li_text(value)
+                if (first_li is not None and not first_li.casefold()
+                        .startswith(FEATURES_FIRST_LI_PREFIX.casefold())):
+                    _flag_soft(item, reasons,
+                               FEATURES_FIRST_LI_REVIEW_REASON,
+                               FEATURES_FIRST_LI_REVIEW_NOTE)
+
+        # Rule 9 (soft flags, never a strip/drop): META template
+        # trailers. Code-only match — the [INHERITED] checkbox twins
+        # (same label, boolean values) never match these guards.
+        # Genuinely absent values never reach this point (dropped above).
+        if (isinstance(value, str) and value.strip()
+                and is_meta_title_field(field_id)
+                and not value.strip().casefold().endswith(
+                    META_TITLE_SUFFIX.casefold())):
+            _flag_soft(item, reasons, META_TITLE_REVIEW_REASON,
+                       META_TITLE_REVIEW_NOTE)
+        if (isinstance(value, str) and value.strip()
+                and is_meta_description_field(field_id)
+                and not value.strip().casefold().endswith(
+                    META_DESCRIPTION_TRAILER.casefold())):
+            _flag_soft(item, reasons, META_DESCRIPTION_REVIEW_REASON,
+                       META_DESCRIPTION_REVIEW_NOTE)
 
         item["confidence"] = _coerce_confidence(item.get("confidence"))
         if reasons:
