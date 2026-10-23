@@ -45,6 +45,15 @@ Rules (MAP.md Stage 4):
      following that <h2> (up to the next <h2>) whose first alphabetic
      character is lowercase is a soft flag with rule-6 mechanics.
      Absent section/list does not fire. DETAIL_TEXT only.
+   12. The PROP[506] "Ключевики для поиска" search-keywords field is
+     always proposed (keep + expand): a non-empty value with fewer
+     than 5 comma-separated phrases is a soft flag
+     ("keywords_too_few"); when the snapshot current value is
+     non-empty, every existing comma-separated phrase must survive
+     in the proposed value (case-insensitive substring check), or the
+     missing ones are a soft flag ("keywords_missing_existing").
+     Soft flags with rule-6 mechanics; the META KEYWORDS template row
+     never matches this guard (code-only match on PROP[506]).
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -214,6 +223,19 @@ DETAIL_TEXT_LIST_CASE_REVIEW_REASON = "detail_text_list_item_lowercase"
 DETAIL_TEXT_LIST_CASE_REVIEW_NOTE = ("Пункты «Сферы применения» должны "
                                     "начинаться с большой буквы")
 
+# Search-keywords guard (rule 12): PROP[468]-style family is NOT the
+# model here — PROP[506] "Ключевики для поиска" is always proposed and,
+# when filled, expanded (existing phrases kept + new ones added). Two
+# soft flags only — kept in the output for human review, never stripped.
+KEYWORDS_PROP_KEY = "PROP[506]"
+KEYWORDS_MIN_PHRASES = 5
+KEYWORDS_TOO_FEW_REVIEW_REASON = "keywords_too_few"
+KEYWORDS_TOO_FEW_REVIEW_NOTE = ("Ключевиков мало — "
+                                "проверьте вручную")
+KEYWORDS_MISSING_REVIEW_REASON = "keywords_missing_existing"
+KEYWORDS_MISSING_REVIEW_NOTE = ("Пропали прежние ключевики — "
+                                "проверьте вручную")
+
 # Tag stripper for size/prefix checks: attribute quotes (border="1")
 # must not read as inch marks, so checks run on tag-free text.
 _TAG_RE = re.compile(r"<[^>]*>")
@@ -345,6 +367,44 @@ def is_detail_text(field_id, label=""):
     return "полное описание" in _normalize_label(label)
 
 
+def is_keywords_field(field_id, label=""):
+    """True for the PROP[506] search-keywords field only.
+
+    Matches the canonical PROP key (PROP[506][n0] -> PROP[506]), the
+    mangled snapshot form (PROP_506__...), or a normalized label
+    containing "ключевик". The META KEYWORDS template row
+    (IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE], label
+    «Шаблон META KEYWORDS») never matches: its id is not a PROP key
+    and its label has no "ключевик" substring.
+    """
+    if isinstance(field_id, str) and field_id.strip():
+        if normalize_prop_key(field_id) == KEYWORDS_PROP_KEY:
+            return True
+        if "PROP_506" in field_id:
+            return True
+    return "ключевик" in _normalize_label(label)
+
+
+def _split_keywords(value):
+    """Comma-separated non-empty phrases, stripped of whitespace."""
+    return [phrase.strip() for phrase in str(value).split(",")
+            if phrase.strip()]
+
+
+def _missing_existing_keywords(current, proposed):
+    """Existing phrases (from the snapshot current value) absent from
+    the proposed value. Compared case-insensitively as normalized
+    substring checks (whitespace collapsed); returns the missing
+    phrases in snapshot order."""
+    folded = _WS_RE.sub(" ", str(proposed)).casefold()
+    missing = []
+    for phrase in _split_keywords(current):
+        norm = _WS_RE.sub(" ", phrase).casefold()
+        if norm and norm not in folded:
+            missing.append(phrase)
+    return missing
+
+
 def _detail_text_has_advantages(value):
     """True when a DETAIL_TEXT <h2> heading mentions «Преимуществ»."""
     for match in _H2_RE.finditer(str(value)):
@@ -420,6 +480,7 @@ def build_field_index(snapshot=None, profile=None):
     """Index fillable fields by snapshot field_id.
 
     Returns {field_id: {"locked": bool, "is_select": bool, "is_rich": bool,
+                        "current": str (snapshot current value or ""),
                         "options": [raw option strings]}}.
     Option sources: snapshot <select> options (value + text) first,
     category-profile examples as fallback. Rich-text basis: snapshot
@@ -432,6 +493,7 @@ def build_field_index(snapshot=None, profile=None):
         return index.setdefault(field_id, {"locked": False,
                                            "is_select": False,
                                            "is_rich": False,
+                                           "current": "",
                                            "options": []})
 
     fields = []
@@ -448,6 +510,9 @@ def build_field_index(snapshot=None, profile=None):
         entry = ensure(field_id)
         entry["locked"] = is_locked(field_id, field.get("label", ""),
                                     bool(field.get("locked")))
+        raw_current = field.get("value")
+        if isinstance(raw_current, str) and raw_current.strip():
+            entry["current"] = raw_current
         field_type = str(field.get("type") or "")
         if _is_rich_type(field_type):
             entry["is_rich"] = True
@@ -677,6 +742,26 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
                 _flag_soft(item, reasons,
                            DETAIL_TEXT_LIST_CASE_REVIEW_REASON,
                            DETAIL_TEXT_LIST_CASE_REVIEW_NOTE)
+
+        # Rule 12 (soft flags, never a strip/drop): PROP[506]
+        # search-keywords guards. Quality floor only — no upper bar
+        # (the owner wants as many sourced phrases as possible). The
+        # keep+expand check uses the snapshot current value from the
+        # field index (same known-field lookup as rule 6); an unknown
+        # or empty current value does not fire. Genuinely absent values
+        # never reach this point (dropped above). The META KEYWORDS
+        # template row never matches is_keywords_field (pinned by test).
+        if isinstance(value, str) and is_keywords_field(field_id, label):
+            if len(_split_keywords(value)) < KEYWORDS_MIN_PHRASES:
+                _flag_soft(item, reasons,
+                           KEYWORDS_TOO_FEW_REVIEW_REASON,
+                           KEYWORDS_TOO_FEW_REVIEW_NOTE)
+            current = known.get("current") if known is not None else ""
+            if isinstance(current, str) and current.strip():
+                if _missing_existing_keywords(current, value):
+                    _flag_soft(item, reasons,
+                               KEYWORDS_MISSING_REVIEW_REASON,
+                               KEYWORDS_MISSING_REVIEW_NOTE)
 
         item["confidence"] = _coerce_confidence(item.get("confidence"))
         if reasons:

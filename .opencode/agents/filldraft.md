@@ -103,6 +103,24 @@ Method:
   Звоните 8-800-333-21-68», e.g. "Твистлок для контейнеров. Применяется
   для фиксации дверей морских контейнеров. Материал: сталь. Доставка по
   РФ. Звоните 8-800-333-21-68".
+- PROP[506] "Ключевики для поиска" is ALWAYS proposed when the contract
+  declares it, even when the batch shows a filled current value: write as
+  many meaningful keyword phrases as the sources support (no fixed target
+  count). When the current value already has keywords, KEEP every existing
+  phrase and EXPAND with additional ones (the proposed value must be a
+  superset of the existing phrases; never drop or rewrite existing
+  keywords). When empty, write a fresh list. Style follows the owner's own
+  examples: plain comma-separated short keyword phrases, mixed Russian +
+  English synonyms (product types, design variants, application phrases),
+  e.g. "твистлок полуавтоматический, замок контейнера полуавтомат
+  semi-automatic twistlock межфитинговый твистлок замок контейнера с
+  желтым конусом, судовой твистлок с тросиком автоматический замок
+  контейнера". Plain text, NO HTML. Every phrase must be grounded in
+  the batch (product type, name, article, size-field values, standards)
+  or fetched sources — no invented phrases, no duplicates
+  (case-insensitive), no marketing slogans. Numbers may appear where
+  they belong to the product (search terms); the no-sizes rule applies
+  ONLY to PROP[468], not here.
 
 Rules (hard):
 - Output ONLY a single JSON object keyed by request_id, no prose, no
@@ -119,7 +137,9 @@ Rules (hard):
   a description clone. The two META template fields
   (IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE] and
   IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]) are likewise
-  always covered, even when filled.
+  always covered, even when filled. PROP[506] is likewise always covered,
+  even when filled: when filled, the proposed value must be a superset of
+  the existing phrases plus additions — never remove existing keywords.
 - Every non-empty item MUST list >= 1 source_url you actually fetched.
   No source -> needs_manual_review=true with note "unsourced".
 - Select fields: "value" MUST equal EXACTLY one entry of the given
