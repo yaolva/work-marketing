@@ -36,6 +36,15 @@ Rules (MAP.md Stage 4):
      end with the delivery trailer. Matching is by exact field_id (the
      [INHERITED] checkbox twins never match). Soft flags with rule-6
      mechanics.
+   10. The DETAIL_TEXT "Polnoe opisanie" value must not contain a
+     «Преимущества» block: an <h2> heading whose text contains
+     «Преимуществ» (case-insensitive) is a soft flag with rule-6
+     mechanics. DETAIL_TEXT only — never PROP[468] or other fields.
+   11. Every item of the «Сферы применения» list in DETAIL_TEXT must
+     start with a capital letter: an <li> in the <ul> block(s)
+     following that <h2> (up to the next <h2>) whose first alphabetic
+     character is lowercase is a soft flag with rule-6 mechanics.
+     Absent section/list does not fire. DETAIL_TEXT only.
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -194,6 +203,17 @@ META_DESCRIPTION_REVIEW_NOTE = ("META DESCRIPTION должен заканчив�
                                 "на «Доставка по РФ. "
                                 "Звоните 8-800-333-21-68»")
 
+# DETAIL_TEXT guards (rules 10-11): the owner removed the «Преимущества»
+# block from the DETAIL_TEXT "Polnoe opisanie" template and requires the
+# «Сферы применения» list items to start with a capital letter. Soft
+# flags only — kept in the output for human review, never stripped.
+DETAIL_TEXT_ADVANTAGES_REVIEW_REASON = "detail_text_advantages_section"
+DETAIL_TEXT_ADVANTAGES_REVIEW_NOTE = ("Блок «Преимущества» больше не "
+                                     "используется — проверьте вручную")
+DETAIL_TEXT_LIST_CASE_REVIEW_REASON = "detail_text_list_item_lowercase"
+DETAIL_TEXT_LIST_CASE_REVIEW_NOTE = ("Пункты «Сферы применения» должны "
+                                    "начинаться с большой буквы")
+
 # Tag stripper for size/prefix checks: attribute quotes (border="1")
 # must not read as inch marks, so checks run on tag-free text.
 _TAG_RE = re.compile(r"<[^>]*>")
@@ -220,6 +240,21 @@ _SENTENCE_SPLIT_RE = re.compile(r"[.!?…;\n]+")
 _FIRST_LI_RE = re.compile(r"<li[^>]*>(.*?)</li>",
                            re.IGNORECASE | re.DOTALL)
 _NBSP_RE = re.compile(r"&nbsp;|&#160;", re.IGNORECASE)
+# DETAIL_TEXT section/list parsing (rules 10-11): raw-HTML regexes.
+# Limits: nested <ul> inside an <li> ends the outer match early
+# (non-greedy), and headings split across unusual tags may be missed —
+# both cases just skip the flag for human review to catch nothing
+# (soft flags only, so a miss degrades to no flag, never to a drop).
+_H2_RE = re.compile(r"<h2[^>]*>(.*?)</h2>", re.IGNORECASE | re.DOTALL)
+_H2_OPEN_RE = re.compile(r"<h2[\s>]", re.IGNORECASE)
+_UL_RE = re.compile(r"<ul[^>]*>(.*?)</ul>", re.IGNORECASE | re.DOTALL)
+_LI_RE = re.compile(r"<li[^>]*>(.*?)</li>", re.IGNORECASE | re.DOTALL)
+# Leading HTML entity (&laquo; &nbsp; &#171; ...) stripped when looking
+# for the first alphabetic character of a list item.
+_ENTITY_LEAD_RE = re.compile(r"^&[a-zA-Z#0-9]+;?")
+# Leading quote/dash/bracket punctuation stripped the same way
+# (« " " ' – — - • ... plus surrounding whitespace).
+_LI_LEAD_STRIP_CHARS = " \t\r\n«»\"'’‘“”‚„–—-‒―•·*()[]{}"
 
 
 def _strip_tags(value):
@@ -295,6 +330,70 @@ def is_meta_description_field(field_id):
     """True for the META DESCRIPTION template field only (same exclusion)."""
     return (isinstance(field_id, str)
             and field_id.strip() == META_DESCRIPTION_CODE)
+
+
+def is_detail_text(field_id, label=""):
+    """True for the DETAIL_TEXT "Polnoe opisanie" full-description field.
+
+    Matches the verbatim snapshot field_id, or a normalized label
+    containing "полное описание". Label matching is tolerant on purpose
+    (same style as is_features_field): a leaked BX.hint_replace prefix
+    still contains the human label as a substring, so it still matches.
+    """
+    if isinstance(field_id, str) and field_id.strip() == "DETAIL_TEXT":
+        return True
+    return "полное описание" in _normalize_label(label)
+
+
+def _detail_text_has_advantages(value):
+    """True when a DETAIL_TEXT <h2> heading mentions «Преимуществ»."""
+    for match in _H2_RE.finditer(str(value)):
+        heading = _NBSP_RE.sub(" ", _strip_tags(match.group(1)))
+        if "преимуществ" in heading.casefold():
+            return True
+    return False
+
+
+def _li_first_alpha_is_lowercase(li_inner):
+    """True when the item's first alphabetic char is lowercase.
+
+    Skips leading whitespace, HTML entities (&laquo; &nbsp; ...), and
+    quote/dash punctuation (« " – - ...); nested tags are stripped
+    first. An item with no alphabetic character at all does not fire.
+    """
+    text = _strip_tags(li_inner)
+    while True:
+        text = text.lstrip(_LI_LEAD_STRIP_CHARS)
+        entity = _ENTITY_LEAD_RE.match(text)
+        if not entity:
+            break
+        text = text[entity.end():]
+    for char in text:
+        if char.isalpha():
+            return char.islower()
+    return False
+
+
+def _spheres_list_has_lowercase(value):
+    """True when a «Сферы применения» <li> starts lowercase (rule 11).
+
+    Only the <ul> block(s) following that <h2> count, up to the next
+    <h2>; several <ul> blocks in the section all belong to it. An
+    absent section heading or absent list does not fire.
+    """
+    text = str(value)
+    for heading in _H2_RE.finditer(text):
+        title = _NBSP_RE.sub(" ", _strip_tags(heading.group(1)))
+        if "сферы применения" not in title.casefold():
+            continue
+        rest = text[heading.end():]
+        following = _H2_OPEN_RE.search(rest)
+        section = rest[:following.start() if following else len(rest)]
+        for ulist in _UL_RE.finditer(section):
+            for item in _LI_RE.finditer(ulist.group(1)):
+                if _li_first_alpha_is_lowercase(item.group(1)):
+                    return True
+    return False
 
 
 def _flag_soft(item, reasons, reason, note):
@@ -563,6 +662,21 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
                     META_DESCRIPTION_TRAILER.casefold())):
             _flag_soft(item, reasons, META_DESCRIPTION_REVIEW_REASON,
                        META_DESCRIPTION_REVIEW_NOTE)
+
+        # Rules 10-11 (soft flags, never a strip/drop): DETAIL_TEXT
+        # template guards. Field-identity match only (rule-9 style, no
+        # is_rich basis) — PROP[468] and every other field never match
+        # is_detail_text, so these guards cannot fire on them.
+        # Genuinely absent values never reach this point (dropped above).
+        if isinstance(value, str) and is_detail_text(field_id, label):
+            if _detail_text_has_advantages(value):
+                _flag_soft(item, reasons,
+                           DETAIL_TEXT_ADVANTAGES_REVIEW_REASON,
+                           DETAIL_TEXT_ADVANTAGES_REVIEW_NOTE)
+            if _spheres_list_has_lowercase(value):
+                _flag_soft(item, reasons,
+                           DETAIL_TEXT_LIST_CASE_REVIEW_REASON,
+                           DETAIL_TEXT_LIST_CASE_REVIEW_NOTE)
 
         item["confidence"] = _coerce_confidence(item.get("confidence"))
         if reasons:

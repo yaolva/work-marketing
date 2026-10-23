@@ -139,7 +139,7 @@ def test_absent_features_dropped_not_flagged():
 def test_full_description_with_h2_not_flagged():
     """The guard is features-only: DETAIL_TEXT keeps its h2 template."""
     value = ('<p style="text-align: justify;">Бур.</p>'
-             '<h2 style="text-align: justify;">Преимущества</h2>'
+             '<h2 style="text-align: justify;">Сферы применения</h2>'
              '<ul style="text-align: justify;"><li>Прочный</li></ul>')
     item = {"field_id": "DETAIL_TEXT", "label": "Полное описание",
             "value": value, "source_url": list(SOURCE),

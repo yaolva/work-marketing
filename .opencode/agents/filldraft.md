@@ -61,9 +61,8 @@ Method:
   intro); then <h2 style="text-align: justify;">Сферы применения</h2>
   followed by an UNORDERED list of 5-6 items
   (<ul style="text-align: justify;"> with each item as
-  <li>...</li>); then
-  <h2 style="text-align: justify;">Преимущества</h2> with another unordered list of 5-6 items (material, coating,
-  standard compliance, etc.); then
+  <li>...</li>); every item of that list MUST start with a capital
+  letter (uppercase first letter of its first word, Russian text); then
   <h2 style="text-align: justify;">Размеры</h2> followed by a single HTML
   table of the product's size attributes with EXACTLY this opening tag:
   <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
@@ -72,7 +71,10 @@ Method:
   the row label formatted as "Label, unit" (owner's style: "Диаметр, мм",
   NOT "Диаметр (мм)") with the proposed value in the second cell; SKIP the
   row for the batch field whose label is "Единицы измерения" if present; omit the table (or omit
-  missing rows) when no size fields exist. Drop store boilerplate banners (e.g.
+  missing rows) when no size fields exist. NEVER include a
+  «Преимущества» section (or any similar advantages heading) in
+  DETAIL_TEXT — the owner removed that block from the template.
+  Drop store boilerplate banners (e.g.
   dealer-plate divs), keep the body content. Paraphrase in retail style,
   NEVER copy manufacturer marketing text verbatim.
 - PROP[468] "Osobennosti" (features) is ALSO always proposed when the
