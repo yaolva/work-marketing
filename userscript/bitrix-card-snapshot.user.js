@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.13
+// @version      1.3.14
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,10 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.14 changelog (compact owner-sources bar): visible label is now
+// just «Источники» (input tooltip kept); the bar is a slim one-row flex
+// strip (max-width 280px, 11px font, ~20px input) instead of the large
+// 400px block. Parse/persistence/payload key untouched.
 // v1.3.13 changelog (owner reference URLs): fixed bar «Источник от
 // хозяйки (необязательно)» — one-line input accepting several manufacturer
 // product-page URLs (comma/space/newline separated); stored per card_id in
@@ -605,19 +609,21 @@
       var bar = document.createElement('div');
       bar.id = 'bcf5ref-bar';
       bar.style.cssText = 'position:fixed;left:16px;bottom:104px;z-index:2147483645;' +
-        'width:400px;max-width:92vw;background:#fff;border:2px solid #1a73e8;' +
+        'width:auto;max-width:280px;background:#fff;border:2px solid #1a73e8;' +
         'border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.3);' +
-        'padding:8px 10px;font:12px Tahoma,sans-serif;color:#1a1a1a;';
+        'padding:4px 8px;font:11px Tahoma,sans-serif;color:#1a1a1a;' +
+        'display:flex;align-items:center;gap:6px;';
       var label = document.createElement('div');
-      label.style.cssText = 'font-weight:bold;margin-bottom:4px;';
-      label.textContent = 'Источник от хозяйки (необязательно)';
+      label.style.cssText = 'font-weight:bold;white-space:nowrap;flex:0 0 auto;';
+      label.textContent = 'Источники';
+      label.title = 'Ссылки на товар у производителя через запятую — робот возьмёт данные оттуда в первую очередь. Можно оставить пустым.';
       var input = document.createElement('input');
       input.id = 'bcf5ref-input';
       input.type = 'text';
       input.placeholder = 'Ссылка на товар у производителя (можно несколько через запятую)';
       input.title = 'Страница товара на сайте производителя — робот возьмёт данные оттуда в первую очередь. Можно несколько через запятую или пробел. Можно оставить пустым.';
-      input.style.cssText = 'width:100%;box-sizing:border-box;' +
-        'padding:4px 6px;font:12px Tahoma,sans-serif;';
+      input.style.cssText = 'flex:1 1 auto;min-width:0;box-sizing:border-box;' +
+        'height:20px;padding:1px 4px;font:11px Tahoma,sans-serif;';
       input.value = ownerRefLoad(cardId);
       input.addEventListener('input', function () {
         var id = null;
