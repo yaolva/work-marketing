@@ -97,6 +97,11 @@ WATCH_INTERVAL_S = float(os.environ.get("PIPELINE_WATCH_INTERVAL", "15"))
 # batch carries (matching always runs on the full label first).
 MAX_BATCH_LABEL_CHARS = int(os.environ.get("PIPELINE_MAX_LABEL_CHARS",
                                            "300"))
+# Owner-provided reference URL(s) per card (userscript snapshot key
+# `owner_source_urls`): trusted manufacturer page(s) drafted against
+# first. Caps are configurable, never hardcoded inline.
+MAX_OWNER_URLS = int(os.environ.get("PIPELINE_MAX_OWNER_URLS", "5"))
+MAX_OWNER_URL_LEN = int(os.environ.get("PIPELINE_MAX_OWNER_URL_LEN", "500"))
 
 _BUNDLED_OPENCODE = os.path.expanduser("~/.opencode/bin/opencode")
 OPENCODE_BIN = os.environ.get("OPENCODE_BIN",
@@ -350,6 +355,46 @@ def resolve_category(payload, registry=None, fallback=None):
     return fallback_slug
 
 
+def sanitize_owner_urls(value):
+    """Owner-provided reference URLs from a snapshot payload.
+
+    Keeps http(s) URLs only, drops garbage tokens, truncates each URL to
+    MAX_OWNER_URL_LEN chars, caps the list at MAX_OWNER_URLS entries
+    (order kept, duplicates dropped). Accepts the snapshot list form, or
+    a raw string split the same way the userscript splits its input
+    field (commas/whitespace/newlines); anything else means no URLs.
+    """
+    if isinstance(value, str):
+        tokens = re.split(r"[\s,]+", value)
+    elif isinstance(value, (list, tuple)):
+        tokens = list(value)
+    else:
+        return []
+    urls = []
+    for token in tokens:
+        if not isinstance(token, str):
+            continue
+        url = token.strip()
+        if not url:
+            continue
+        if not re.match(r"(?i)^https?://", url):
+            continue
+        if len(url) > MAX_OWNER_URL_LEN:
+            url = url[:MAX_OWNER_URL_LEN]
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= MAX_OWNER_URLS:
+            break
+    return urls
+
+
+def owner_reference_line(urls):
+    """English prompt line pointing the draft agent at owner URLs."""
+    refs = ", ".join(urls) if urls else "none"
+    return ("Owner-provided reference URL(s) for this card "
+            "(trusted primary reference, fetched by you): " + refs)
+
+
 def identity_of(snapshot):
     """Product identity for the draft prompt (search keys, NOT proposals)."""
     name, article = None, None
@@ -549,6 +594,28 @@ def profile_excerpt(profile):
     return excerpt
 
 
+def _batch_card_entry(item, profile, category):
+    """One per-card batch entry; owner URLs ride along only when present.
+
+    Absent/empty owner_source_urls leaves the entry exactly as before
+    ({request_id, card_id, identity, fields}) so old snapshots behave
+    identically; a non-empty list adds `owner_source_urls` plus the
+    English `owner_reference` prompt line for the draft agent.
+    """
+    payload = item.get("payload", {}) if isinstance(item, dict) else {}
+    entry = {
+        "request_id": item["request_id"],
+        "card_id": payload.get("card_id"),
+        "identity": identity_of(payload),
+        "fields": batch_fields(payload, profile, category or CATEGORY),
+    }
+    owner_urls = sanitize_owner_urls(payload.get("owner_source_urls"))
+    if owner_urls:
+        entry["owner_source_urls"] = owner_urls
+        entry["owner_reference"] = owner_reference_line(owner_urls)
+    return entry
+
+
 def build_batch_file(batch, profile, dest_path, category=None):
     doc = {
         "category": category or CATEGORY,
@@ -556,14 +623,8 @@ def build_batch_file(batch, profile, dest_path, category=None):
         "locked_note": ("DO-NOT-PROPOSE: NAME, CODE, article / barcode / "
                         "stock fields. They appear under identity for "
                         "search context only."),
-        "batch": [
-            {"request_id": item["request_id"],
-             "card_id": item["payload"].get("card_id"),
-             "identity": identity_of(item["payload"]),
-             "fields": batch_fields(item["payload"], profile,
-                                    category or CATEGORY)}
-            for item in batch
-        ],
+        "batch": [_batch_card_entry(item, profile, category)
+                  for item in batch],
     }
     with open(dest_path, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=2)

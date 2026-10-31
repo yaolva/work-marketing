@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.12
+// @version      1.3.13
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,14 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.13 changelog (owner reference URLs): fixed bar «Источник от
+// хозяйки (необязательно)» — one-line input accepting several manufacturer
+// product-page URLs (comma/space/newline separated); stored per card_id in
+// window.localStorage ('bcf5ownerref:<cardId>', same bcf5-family convention
+// as the mod-master store) so a reload keeps it; empty is fine and changes
+// nothing. snapshot() always carries top-level owner_source_urls (http(s)
+// only, garbage tokens dropped, max 5, each max 500 chars). Overlay,
+// writers and mod-master logic untouched.
 // v1.3.12 changelog (article internal whitespace + longer vendor codes):
 // article cells are normalized FIRST (all whitespace — spaces/nbsp/tabs —
 // stripped, e.g. '512 12' → '51212'), THEN validated against
@@ -526,8 +534,100 @@
         breadcrumb: crumbs,
         sections: sections
       },
+      // v1.3.13: owner reference URLs (trusted manufacturer pages).
+      // Always present (empty array when unused); parsed from the bar
+      // input when visible, else from per-card localStorage.
+      owner_source_urls: ownerRefUrlsFor(cardId),
       fields: fields
     };
+  }
+
+  // ---- Owner reference URLs (v1.3.13, additive) ----
+  // Optional per-card manufacturer product page(s): the trusted primary
+  // reference for drafting. Persisted per card_id in window.localStorage
+  // under the bcf5-family prefix (same convention as the mod-master
+  // store); empty is fine and changes nothing downstream. The ONLY
+  // consumers are ownerRefUrlsFor (payload) and the bar below — overlay,
+  // writers and snapshot field logic are untouched.
+  var OWNER_REF_PREFIX = 'bcf5ownerref:';
+  var OWNER_REF_MAX_URLS = 5;
+  var OWNER_REF_MAX_LEN = 500;
+
+  function ownerRefKey(cardId) {
+    return OWNER_REF_PREFIX + String(cardId || 'noid');
+  }
+
+  function ownerRefParse(raw) {
+    var out = [];
+    var tokens = String(raw === null || raw === undefined ? '' : raw)
+      .split(/[\s,]+/);
+    for (var i = 0; i < tokens.length; i++) {
+      var url = tokens[i];
+      if (!url) { continue; }
+      if (!/^https?:\/\//i.test(url)) { continue; }
+      if (url.length > OWNER_REF_MAX_LEN) {
+        url = url.slice(0, OWNER_REF_MAX_LEN);
+      }
+      if (out.indexOf(url) === -1) { out.push(url); }
+      if (out.length >= OWNER_REF_MAX_URLS) { break; }
+    }
+    return out;
+  }
+
+  function ownerRefLoad(cardId) {
+    try {
+      var raw = window.localStorage.getItem(ownerRefKey(cardId));
+      return raw === null || raw === undefined ? '' : String(raw);
+    } catch (e) { return ''; }
+  }
+
+  function ownerRefSave(cardId, raw) {
+    try {
+      window.localStorage.setItem(ownerRefKey(cardId), String(raw));
+    } catch (e) { /* storage may be unavailable — bar keeps working */ }
+  }
+
+  function ownerRefUrlsFor(cardId) {
+    try {
+      var input = document.getElementById('bcf5ref-input');
+      if (input && typeof input.value === 'string') {
+        return ownerRefParse(input.value);
+      }
+    } catch (e) { /* fall through to storage */ }
+    return ownerRefParse(ownerRefLoad(cardId));
+  }
+
+  function ensureOwnerRefBar() {
+    try {
+      if (document.getElementById('bcf5ref-bar')) { return; }
+      var cardId = null;
+      try { cardId = queryParam('ID'); } catch (e) {}
+      var bar = document.createElement('div');
+      bar.id = 'bcf5ref-bar';
+      bar.style.cssText = 'position:fixed;left:16px;bottom:104px;z-index:2147483645;' +
+        'width:400px;max-width:92vw;background:#fff;border:2px solid #1a73e8;' +
+        'border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.3);' +
+        'padding:8px 10px;font:12px Tahoma,sans-serif;color:#1a1a1a;';
+      var label = document.createElement('div');
+      label.style.cssText = 'font-weight:bold;margin-bottom:4px;';
+      label.textContent = 'Источник от хозяйки (необязательно)';
+      var input = document.createElement('input');
+      input.id = 'bcf5ref-input';
+      input.type = 'text';
+      input.placeholder = 'Ссылка на товар у производителя (можно несколько через запятую)';
+      input.title = 'Страница товара на сайте производителя — робот возьмёт данные оттуда в первую очередь. Можно несколько через запятую или пробел. Можно оставить пустым.';
+      input.style.cssText = 'width:100%;box-sizing:border-box;' +
+        'padding:4px 6px;font:12px Tahoma,sans-serif;';
+      input.value = ownerRefLoad(cardId);
+      input.addEventListener('input', function () {
+        var id = null;
+        try { id = queryParam('ID'); } catch (e2) {}
+        ownerRefSave(id, input.value);
+      });
+      bar.appendChild(label);
+      bar.appendChild(input);
+      document.body.appendChild(bar);
+    } catch (e) { /* bar is nice-to-have; snapshot still works */ }
   }
 
   // ---- Stage 2 echo test (additive: snapshot logic above is untouched) ----
@@ -3672,6 +3772,7 @@
   function main() {
     registerMenuCommand();
     ensureModMasterUI();
+    ensureOwnerRefBar();
     var access = checkAccess();
     if (!access.ok) { return; }
     ensureLauncher();

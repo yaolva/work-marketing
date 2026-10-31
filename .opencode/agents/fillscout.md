@@ -42,6 +42,9 @@ Method:
   page is reported as unusable, and its fields stay uncovered.
 - NEVER fetch admin/store-backend URLs from the task message; research the
   public web only.
+- If the delegated task includes owner reference URLs, fetch those pages
+  inline (webfetch) instead of burning search queries on facts the anchor
+  page answers; search only for gaps.
 
 Output: a single JSON array and NOTHING else (no prose, no fences):
 
