@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.27
+// @version      1.3.28
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,32 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.28 changelog (mod-master description: joint header+value table
+// mapping — verbose template row labels map to terse parent columns):
+// the strict-equality header match is gone (it compared the template
+// row label to the parent header verbatim, so a verbose template table
+// matched 1/9 columns and — with tableMatched=1 — the zero-match amber
+// never fired: silent wrong values). A template row now maps to a
+// parent column when the header AGREES (the column's distinctive hard
+// tokens — lowercase, tags stripped, letters+digits only, filler like
+// 'мм' excluded as shared by >= 3 columns — found in the row label,
+// +1 when the column's full canon is a label substring) AND the value
+// AGREES with the REFERENCE row's cell (both plain numbers: equal
+// within 1e-9, so '9,0' == '9'; otherwise canon-substring either way,
+// so '0602' meets 'CC.. 0602.. (ромб 80°)' even when one side parses
+// as a number; empty: no match). Competing claims lose by lower valueScore, then lower
+// headerScore; each row/column maps at most once ('L, мм' vs 'l, мм'
+// share the hard canon 'lмм' — only the values 125 vs 22 tell them
+// apart). The reference row is the stored anchor when it resolves,
+// else the series row whose cells best agree with the template's own
+// values (summed over rows). Mapped rows take the TARGET row's cells
+// (key column included; notation conversion as before); unmapped
+// template rows stay UNTOUCHED, parent columns without a row are
+// skipped — rows are still never added. Zero pairs keeps the
+// description with the v1.3.26 amber note (no-drop). Template row
+// labels may now be any verbose phrases — no column-name unification
+// needed. <p> swap strategies, copied fields and all hard exclusion
+// rules untouched.
 // v1.3.27 changelog (mod-master description: bold-proof table match):
 // size-table column headers wrapped in <b> (visual-editor bold) broke
 // the description-table update on a live run — zero header matches, the
@@ -3101,6 +3127,113 @@
       .replace(/\u00a0/g, ' ').trim().toLowerCase();
   }
 
+  // v1.3.28: hard canon for header<->label matching — modmNormKey, then
+  // EVERYTHING except letters and digits dies (unicode classes, so 'ø',
+  // 'α' and Cyrillic survive; spaces, commas, '°', parentheses die).
+  // 'L, мм' and 'l, мм' both canon to 'lмм' — the collision is real and
+  // intended: VALUES disambiguate those columns, not names.
+  function modmHardCanon(s) {
+    return modmNormKey(s).replace(/[^\p{L}\p{N}]/gu, '');
+  }
+
+  // v1.3.28: parent column header -> whole hard tokens. modmNormKey
+  // whitespace-split, each token hard-canoned, empties dropped.
+  // 'Ød, мм' -> ['ød', 'мм']; 'α°' -> ['α'];
+  // 'Применяемая пластина (СМП)' -> ['применяемая', 'пластина', 'смп'].
+  function modmHeaderTokens(header) {
+    var parts = modmNormKey(header).split(/\s+/);
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var t = parts[i].replace(/[^\p{L}\p{N}]/gu, '');
+      if (t) { out.push(t); }
+    }
+    return out;
+  }
+
+  // v1.3.28: column token model for one header set: per-column whole
+  // hard tokens + full hard canon, plus the distinctiveness test — a
+  // token is DISTINCTIVE when fewer than 3 columns hold it. Filler like
+  // 'мм' (7 columns on the SCLCR series) never votes; the letters that
+  // tell columns apart ('ød', 'l', 'min', 'α', …) do.
+  function modmDescColModel(headers) {
+    var toks = [];
+    var hard = [];
+    var counts = {};
+    var i, j;
+    for (i = 0; i < headers.length; i++) {
+      toks.push(modmHeaderTokens(headers[i]));
+      hard.push(modmHardCanon(headers[i]));
+    }
+    for (i = 0; i < toks.length; i++) {
+      var seen = {};
+      for (j = 0; j < toks[i].length; j++) {
+        if (!seen[toks[i][j]]) {
+          seen[toks[i][j]] = true;
+          counts[toks[i][j]] = (counts[toks[i][j]] || 0) + 1;
+        }
+      }
+    }
+    return { toks: toks, hard: hard,
+             isDist: function (t) { return (counts[t] || 0) < 3; } };
+  }
+
+  // v1.3.28: parent column <-> template row-label agreement. Counts the
+  // column's DISTINCTIVE tokens present in the label's hard canon, +1
+  // when the column's full hard canon is a label substring. Whole
+  // parent tokens as substrings (not token-set membership): the label
+  // 'Диаметр хвостовика Ø d, мм' keeps 'ø' and 'd' apart, its canon
+  // '…каødмм' still holds the token 'ød'.
+  function modmHeaderScore(colToks, colHard, labelHard, isDist) {
+    var s = 0;
+    for (var i = 0; i < colToks.length; i++) {
+      if (!isDist(colToks[i])) { continue; }
+      if (colToks[i] && labelHard.indexOf(colToks[i]) !== -1) { s++; }
+    }
+    if (colHard && labelHard.indexOf(colHard) !== -1) { s++; }
+    return s;
+  }
+
+  // v1.3.28: numeric reading of a cell: nbsp/entities to space, '°'
+  // dropped, inner spaces dropped, decimal comma to dot. A number or
+  // null when the cell is not a plain number ('CC.. 0602..' is not,
+  // 'S10K-SCLCR 06' is not).
+  function modmNumValue(v) {
+    var t = String(v === null || v === undefined ? '' : v)
+      .replace(/&nbsp;|&#160;/gi, ' ').replace(/\u00a0/g, ' ')
+      .replace(/\u00b0/g, '').replace(/\s+/g, '');
+    if (!/^[+-]?\d+(?:[.,]\d+)?$/.test(t)) { return null; }
+    var n = parseFloat(t.replace(',', '.'));
+    return isNaN(n) ? null : n;
+  }
+
+  // v1.3.28: template-cell <-> reference-cell agreement. 2 = both plain
+  // numbers and equal within 1e-9 ('9,0' == '9', '12°' == '12°'); 1 =
+  // one canon-contains the other ('0602' inside 'CC.. 0602.. (ромб 80°)',
+  // equal designations). Mixed numeric/non-numeric still tries the
+  // substring (the real plate row is non-numeric as a whole while the
+  // reference cell '0602' parses as a number — the digits sit inside
+  // the canon either way); pure numbers that merely differ never match.
+  // The substring needs the shorter side >= 2 chars (a lone digit or
+  // letter matches everywhere and must not vote). Empty either side
+  // is 0.
+  function modmValueScore(tplVal, refCell) {
+    var a = String(tplVal === null || tplVal === undefined ? '' : tplVal);
+    var b = String(refCell === null || refCell === undefined ? '' : refCell);
+    if (!a.trim() || !b.trim()) { return 0; }
+    var na = modmNumValue(a);
+    var nb = modmNumValue(b);
+    if (na !== null && nb !== null) {
+      return Math.abs(na - nb) < 1e-9 ? 2 : 0;
+    }
+    var ca = modmCanonCode(a);
+    var cb = modmCanonCode(b);
+    if (!ca || !cb) { return 0; }
+    var short = ca.length < cb.length ? ca : cb;
+    var long = ca.length < cb.length ? cb : ca;
+    if (short.length < 2) { return 0; }
+    return long.indexOf(short) !== -1 ? 1 : 0;
+  }
+
   // Parent notation (Latin M/x, dot decimals, plus) -> mod notation
   // (Cyrillic \u041C/\u0445, comma decimals, slash): "2.0 x 20" -> "2,0\u044520",
   // "M6 x 20" -> "\u041C6\u044520", "M8+M10" -> "\u041C8/\u041C10".
@@ -3989,15 +4122,21 @@
   // (oldSize = templateSizeD, newSize = size-column value or key;
   // whitespace/dash-insensitive span match, normalized verify — a no-op
   // is failure but the description is kept). (ii) Vertical table,
-  // IN-PLACE ONLY (v1.3.26 hard rule — rows are never added): template
-  // rows whose key cell matches a column header (normalized) get the new
-  // value (ALL columns incl. key); notation conversion applies to every
-  // non-key, non-size column (size and key values stay verbatim); parent
-  // columns with no template row are SKIPPED (the v1.3.16 clone-append is
-  // removed); template rows with no parent column stay untouched; a bare
-  // «Размер» '-'/'—'/empty cell becomes newSize + ' мм'. Returns
-  // tableRows (template rows with >= 2 cells) and tableMatched (parent
-  // columns whose header matched a template row) so the caller can flag
+  // JOINT header+value mapping (v1.3.28 — strict-equality header match
+  // is gone), IN-PLACE ONLY (v1.3.26 hard rule — rows are never added):
+  // the reference row is the stored anchor when it resolves, else the
+  // series row agreeing with the template's own values; a template row
+  // maps to a column when the header agrees (distinctive hard tokens in
+  // the label) AND the value agrees with the reference cell (numeric
+  // within 1e-9, else canon-substring); best valueScore, then best
+  // headerScore wins, each row/column maps at most once. Mapped rows
+  // get the new value (ALL columns incl. key); notation conversion
+  // applies to every non-key, non-size column (size and key values stay
+  // verbatim); parent columns with no template row are SKIPPED (the
+  // v1.3.16 clone-append is removed); template rows with no parent
+  // column stay untouched; a bare «Размер» '-'/'—'/empty cell becomes
+  // newSize + ' мм'. Returns tableRows (template rows with >= 2 cells)
+  // and tableMatched (mapped header+value pairs) so the caller can flag
   // a fully-unmatched table.
   // v1.3.23: replace every whole-token span in a tag-free text segment
   // whose canon form equals oldCanon with newRaw. Tokens are maximal
@@ -4270,13 +4409,12 @@
     return res;
   }
 
-  // v1.3.24: the series row behind the TEMPLATE (reference) card. Prefer
-  // the anchor stored at remember time (anchorIdx + anchorKey — exact for
-  // the same stored series), then key match, then size-value match (the
-  // v1.3.17 anchor chain replayed: templateSizeD came from the size column
-  // or the key). Covers old templates without stored anchors. Returns a
-  // NORMALIZED row or null.
-  function modmResolveReferenceRow(series, tpl) {
+  // v1.3.28: anchor replay shared by the <p> strategies
+  // (modmResolveReferenceRow below) and the table path: the stored
+  // anchorIdx (exact for the same stored series) first, then anchorKey.
+  // Null when the template carries no anchor or the series changed
+  // underneath. Returns a NORMALIZED row or null.
+  function modmResolveAnchorRow(series, tpl) {
     if (!series || !series.sizes || !series.sizes.length || !tpl) { return null; }
     var i, nr;
     if (tpl.anchorIdx !== undefined && tpl.anchorIdx !== null) {
@@ -4300,6 +4438,67 @@
         }
       }
     }
+    return null;
+  }
+
+  // v1.3.28: reference (template) row by VALUES — for the table path.
+  // Anchors stay first (modmResolveAnchorRow); otherwise every series
+  // row is scored against the template's OWN table: per template row
+  // the best column pair with headerScore > 0 AND valueScore > 0
+  // contributes valueScore * 10 + headerScore, summed over rows. Best
+  // total wins (lowest index on ties); total 0 or no rows -> null (the
+  // caller then maps nothing and the zero-match amber fires, no-drop).
+  // tplRows = [{ labelHard, value }] read off the template table.
+  function modmResolveTableRefRowByValues(series, tplRows) {
+    if (!series || !series.sizes || !series.sizes.length) { return null; }
+    if (!tplRows || !tplRows.length) { return null; }
+    var first = modmNormalizeRow(series.sizes[0]);
+    if (!first) { return null; }
+    var headers = [];
+    for (var h in first.cells) {
+      if (Object.prototype.hasOwnProperty.call(first.cells, h)) { headers.push(h); }
+    }
+    if (!headers.length) { return null; }
+    var model = modmDescColModel(headers);
+    var best = null;
+    var bestTotal = 0;
+    for (var i = 0; i < series.sizes.length; i++) {
+      var nr = modmNormalizeRow(series.sizes[i]);
+      if (!nr) { continue; }
+      var total = 0;
+      for (var r = 0; r < tplRows.length; r++) {
+        var rowBest = 0;
+        for (var c = 0; c < headers.length; c++) {
+          var hs = modmHeaderScore(model.toks[c], model.hard[c],
+                                   tplRows[r].labelHard, model.isDist);
+          if (!hs) { continue; }
+          var cell = Object.prototype.hasOwnProperty.call(nr.cells, headers[c])
+            ? String(nr.cells[headers[c]]) : '';
+          var vs = modmValueScore(tplRows[r].value, cell);
+          if (!vs) { continue; }
+          var q = vs * 10 + hs;
+          if (q > rowBest) { rowBest = q; }
+        }
+        total += rowBest;
+      }
+      if (total > bestTotal) { bestTotal = total; best = nr; }
+    }
+    return best;
+  }
+
+  // v1.3.24: the series row behind the TEMPLATE (reference) card, for the
+  // <p> size strategies. Anchor first (modmResolveAnchorRow — exact for
+  // the same stored series), then key match, then size-value match (the
+  // v1.3.17 anchor chain replayed: templateSizeD came from the size
+  // column or the key). Covers old templates without stored anchors.
+  // The TABLE path does not use this fallback chain — it resolves
+  // anchors, else values (modmResolveTableRefRowByValues). Returns a
+  // NORMALIZED row or null.
+  function modmResolveReferenceRow(series, tpl) {
+    var ar = modmResolveAnchorRow(series, tpl);
+    if (ar) { return ar; }
+    if (!series || !series.sizes || !series.sizes.length || !tpl) { return null; }
+    var i, nr;
     var sizeD = modmNormSizeD(tpl.templateSizeD || '');
     if (sizeD) {
       for (i = 0; i < series.sizes.length; i++) {
@@ -4796,12 +4995,37 @@
         }
       }
     } catch (e) { /* sizeSwapped stays false -> honest manual */ }
-    // (ii) Vertical table, generic: match key cells, set value cells.
-    // v1.3.26 hard rule — IN-PLACE ONLY, rows are never added: a parent
-    // column with no matching template row is skipped (the v1.3.16
-    // clone-append is removed); a template row with no matching parent
-    // column stays untouched.
-    var trs = holder.querySelectorAll('tr');
+    // (ii) Vertical table, generic: joint header+value mapping.
+    // v1.3.28 (replaces the v1.3.27 strict-equality header match): a
+    // template row maps to a parent column when the header AGREES
+    // (distinctive column tokens in the row label) AND the value AGREES
+    // with the REFERENCE row's cell (numeric-equal or canon-substring).
+    // Best valueScore wins, then best headerScore; each row/column maps
+    // at most once. v1.3.26 hard rule — IN-PLACE ONLY, rows are never
+    // added: a parent column with no mapped template row is skipped (the
+    // v1.3.16 clone-append stays removed); a template row with no mapped
+    // parent column stays untouched.
+    var tplTableRows = [];
+    try {
+      var allTrs28 = holder.querySelectorAll('tr');
+      for (var tqi28 = 0; tqi28 < allTrs28.length; tqi28++) {
+        var tcells28 = allTrs28[tqi28].querySelectorAll('td, th');
+        if (tcells28.length < 2) { continue; }
+        var tlab28 = '';
+        var tval28 = '';
+        try { tlab28 = tcells28[0].textContent || ''; } catch (e0) { tlab28 = ''; }
+        try { tval28 = tcells28[1].textContent || ''; } catch (e1) { tval28 = ''; }
+        tplTableRows.push({ tr: allTrs28[tqi28],
+                            labelHard: modmHardCanon(tlab28),
+                            value: String(tval28 || '') });
+      }
+    } catch (e) { tplTableRows = []; }
+    // Reference row for VALUE agreement: the stored anchor when it
+    // resolves, else the series row best agreeing with the template's
+    // own values (no size/key chain here — the <p> strategies keep
+    // their own resolver). Null -> no pair can claim anything.
+    var refNr28 = modmResolveAnchorRow(series || null, tpl) ||
+      modmResolveTableRefRowByValues(series || null, tplTableRows);
     var cells = (nr && nr.cells) || {};
     var colList = [];
     for (var h in cells) {
@@ -4816,24 +5040,53 @@
       colList.push({ header: h, norm: modmNormKey(modmStripTags(h)),
                      value: (!isKeyCol && !isSizeCol) ? modmConvertNotation(rawV) : rawV });
     }
-    var tableRows = 0;
-    var tableMatched = 0;
-    var ri;
-    for (ri = 0; ri < trs.length; ri++) {
-      var rtds = trs[ri].querySelectorAll('td, th');
-      if (rtds.length >= 2) { tableRows++; }
+    var colHeaders28 = [];
+    for (var chi28 = 0; chi28 < colList.length; chi28++) {
+      colHeaders28.push(colList[chi28].header);
     }
-    for (var ci = 0; ci < colList.length; ci++) {
-      var col = colList[ci];
-      var matched = false;
-      for (ri = 0; ri < trs.length; ri++) {
-        var tds = trs[ri].querySelectorAll('td, th');
-        if (tds.length < 2) { continue; }
-        var tkey = '';
-        try { tkey = modmNormKey(modmStripTags(tds[0].textContent)); }
-        catch (e) { continue; }
-        if (tkey !== col.norm) { continue; }
-        matched = true;
+    var model28 = modmDescColModel(colHeaders28);
+    var tableRows = tplTableRows.length;
+    var tableMatched = 0;
+    var pairs28 = [];
+    if (refNr28) {
+      var refCells28 = (refNr28 && refNr28.cells) || {};
+      var ri28, ci28;
+      for (ri28 = 0; ri28 < tplTableRows.length; ri28++) {
+        for (ci28 = 0; ci28 < colList.length; ci28++) {
+          var hs28 = modmHeaderScore(model28.toks[ci28], model28.hard[ci28],
+                                     tplTableRows[ri28].labelHard,
+                                     model28.isDist);
+          if (!hs28) { continue; }
+          var rc28 = Object.prototype.hasOwnProperty.call(refCells28,
+              colList[ci28].header)
+            ? String(refCells28[colList[ci28].header]) : '';
+          var vs28 = modmValueScore(tplTableRows[ri28].value, rc28);
+          if (!vs28) { continue; }
+          pairs28.push({ ri: ri28, ci: ci28, v: vs28, h: hs28 });
+        }
+      }
+    }
+    // Best valueScore first, then best headerScore; column/row index
+    // break remaining ties so the result is deterministic.
+    pairs28.sort(function (a, b) {
+      if (b.v !== a.v) { return b.v - a.v; }
+      if (b.h !== a.h) { return b.h - a.h; }
+      if (a.ci !== b.ci) { return a.ci - b.ci; }
+      return a.ri - b.ri;
+    });
+    var usedRow28 = {};
+    var usedCol28 = {};
+    for (var pi28 = 0; pi28 < pairs28.length; pi28++) {
+      var p28 = pairs28[pi28];
+      if (usedRow28[p28.ri] || usedCol28[p28.ci]) { continue; }
+      usedRow28[p28.ri] = true;
+      usedCol28[p28.ci] = true;
+      tableMatched++;
+      var col = colList[p28.ci];
+      var tds = null;
+      try { tds = tplTableRows[p28.ri].tr.querySelectorAll('td, th'); }
+      catch (e4) { tds = null; }
+      if (!tds || tds.length < 2) { continue; }
         // Ex-(nit b): the vertical table's own «Размер» row carries a '-' —
         // replace it with the size + ' мм'. A non-empty column value wins
         // over the placeholder rule.
@@ -4850,8 +5103,6 @@
         if (col.value !== '') {
           try { tds[1].textContent = col.value; } catch (e4) {}
         }
-      }
-      if (matched) { tableMatched++; }
     }
     // v1.3.10: owner rule — plain <li> in generated descriptions: strip
     // style="text-align: justify;" from <li> opening tags ONLY (<p>/<h2>/
