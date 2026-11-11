@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.15
+// @version      1.3.16
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,20 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.16 changelog (column-agnostic series): the parent size table is no
+// longer recognized by column names — the LARGEST table in DETAIL_TEXT
+// wins (needs >= MODM_TABLE_MIN_ROWS = 3 data rows); the key column is
+// detected automatically (code-like column wins, else the first >=50%
+// non-empty column, else column 0 — a port of bridge/series_fill.py
+// detect_key_column). Rows are stored generic ({key, cells, keyLike}
+// + keyHeader) instead of named fields; legacy named-field memories are
+// migrated on load via modmNormalizeRow. The article regex gates only
+// code-like keys; other tables use a >25% skipped gate (code-like keeps
+// >10%). Fill: PROP[104] is offered again (key value, code-like keys
+// only), PROP[798] comes from the «размер» column or falls back to the
+// key, NAME supports any {Column header} token, the vertical «Размеры»
+// table is rewritten per-column (all columns incl. key). Picker values
+// are row indexes (duplicate-key safe).
 // v1.3.15 changelog (rich-editor read fix): snapshot() no longer trusts a
 // stale/empty textarea at face value — when the value is empty, it asks the
 // live BXHtmlEditor instance (same Get-lookup the writer helpers use) for
@@ -2385,6 +2399,156 @@
   // '×', 'x8' (too short), empty/nbsp-only.
   var MODM_ARTICLE_RE = /^(?=(?:[^0-9]*[0-9]){2})[A-Za-z\u0400-\u04FF0-9-]{4,24}$/;
   var MODM_NUMERIC_RE = /^\d+$/;
+  // v1.3.16: column-agnostic series. Any parent table works: the largest
+  // table with at least this many data rows wins (no header-keyword check).
+  var MODM_TABLE_MIN_ROWS = 3;
+  // v1.3.16: skipped-row gate for NON-code-like keys (code-like tables keep
+  // the historical >10% gate). Reject when skipped/total exceeds this.
+  var MODM_GENERIC_MAX_SKIP = 0.25;
+  // v1.3.16: picker label second-column preview length.
+  var MODM_PICKER_PREVIEW_LEN = 24;
+  // v1.3.16: series-list column preview length (remember-series report).
+  var MODM_COLUMN_PREVIEW_COUNT = 5;
+
+  // v1.3.16: port of bridge normalize_code/is_code_like semantics — strip
+  // ALL whitespace, then test the article pattern.
+  function modmIsCodeLike(s) {
+    return MODM_ARTICLE_RE.test(modmNormArticle(s));
+  }
+
+  // v1.3.16: port of bridge detect_key_column — the column with the most
+  // code-like cells wins; tie/none falls back to the first column where
+  // >= 50% of rows are non-empty; final fallback is 0. headers is the
+  // header array (defines the width), dataRows are padded cell arrays.
+  // Returns { col, codeLike } where codeLike tells whether the winning
+  // column actually carries codes (code hits > 0).
+  function modmDetectKeyColumn(headers, dataRows) {
+    var width = headers ? headers.length : 0;
+    if (!width || !dataRows || !dataRows.length) {
+      return { col: 0, codeLike: false };
+    }
+    var codeHits = [];
+    var nonempty = [];
+    var c, r;
+    for (c = 0; c < width; c++) { codeHits.push(0); nonempty.push(0); }
+    for (r = 0; r < dataRows.length; r++) {
+      var rowArr = dataRows[r] || [];
+      for (c = 0; c < width; c++) {
+        var cell = c < rowArr.length ? String(rowArr[c] || '') : '';
+        if (cell.replace(/\s+/g, '').length) {
+          nonempty[c]++;
+          if (modmIsCodeLike(cell)) { codeHits[c]++; }
+        }
+      }
+    }
+    var best = 0;
+    for (c = 1; c < width; c++) {
+      if (codeHits[c] > codeHits[best]) { best = c; }
+    }
+    if (codeHits[best] > 0) { return { col: best, codeLike: true }; }
+    var total = dataRows.length;
+    for (c = 0; c < width; c++) {
+      if (nonempty[c] * 2 >= total) { return { col: c, codeLike: false }; }
+    }
+    return { col: 0, codeLike: false };
+  }
+
+  // v1.3.16: legacy named-field -> generic cell headers (migrator only;
+  // fresh parses keep the table's own header texts). 'Размер'/'Размер(inch)'
+  // are deliberate: the size/inch lookups match on those substrings.
+  var MODM_LEGACY_CELL_HEADERS = {
+    article: 'Артикул', type: 'Тип', inch: 'Размер(inch)',
+    sizeD: 'Размер', sxbRaw: 's x b', nutRaw: 'Гайка',
+    threadRaw: 'Резьба', widthB: 'Ширина', heightH: 'Высота h',
+    zRaw: 'Высота z', loadRaw: 'Нагрузка'
+  };
+
+  // v1.3.16: accept BOTH stored shapes. New generic rows pass through
+  // ({key, cells, keyLike[, keyRaw, keyHeader]}); legacy named-field rows
+  // ({article, sizeD, sxbRaw, ...}) become generic with key=article and
+  // cells built from the legacy map (non-empty values only). Returns the
+  // normalized {key, cells, keyLike, keyRaw, keyHeader} or null.
+  function modmNormalizeRow(r) {
+    if (!r || typeof r !== 'object') { return null; }
+    if (r.cells && typeof r.cells === 'object') {
+      var gk = ('key' in r) ? String(r.key || '') : '';
+      return {
+        key: gk,
+        cells: r.cells,
+        keyLike: (typeof r.keyLike === 'boolean')
+          ? r.keyLike : modmIsCodeLike(gk),
+        keyRaw: r.keyRaw ? String(r.keyRaw) : null,
+        keyHeader: r.keyHeader ? String(r.keyHeader) : ''
+      };
+    }
+    if (r.article !== undefined && r.article !== null) {
+      var cells = {};
+      for (var f in MODM_LEGACY_CELL_HEADERS) {
+        if (!Object.prototype.hasOwnProperty.call(MODM_LEGACY_CELL_HEADERS, f)) { continue; }
+        var v = r[f];
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          cells[MODM_LEGACY_CELL_HEADERS[f]] = String(v);
+        }
+      }
+      return {
+        key: String(r.article || ''),
+        cells: cells,
+        keyLike: true,
+        keyRaw: r.articleRaw ? String(r.articleRaw) : null,
+        keyHeader: MODM_LEGACY_CELL_HEADERS.article
+      };
+    }
+    return null;
+  }
+
+  // v1.3.16: display form of a normalized row's key (raw text when
+  // whitespace normalization changed it, otherwise the stored key).
+  function modmRowKeyDisplay(nr) {
+    if (!nr) { return ''; }
+    if (nr.keyRaw) { return String(nr.keyRaw); }
+    return String(nr.key || '');
+  }
+
+  // v1.3.16: size value for PROP[798]/NAME/{SIZE}: the cell of the column
+  // whose normalized header contains 'размер' (but not 'inch', so a
+  // 'Размер(inch)' column never wins), else the key itself. Returns
+  // { value, from } where from is the winning header (null = key fallback).
+  function modmRowSizeValue(nr) {
+    var cells = (nr && nr.cells) || {};
+    for (var h in cells) {
+      if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
+      var nh = modmNormKey(h);
+      if (nh.indexOf('размер') !== -1 && nh.indexOf('inch') === -1) {
+        return { value: String(cells[h] || ''), from: h };
+      }
+    }
+    return { value: nr ? String(nr.key || '') : '', from: null };
+  }
+
+  // v1.3.16: legacy inch column (header contains 'inch'), '' when absent.
+  function modmRowInchValue(nr) {
+    var cells = (nr && nr.cells) || {};
+    for (var h in cells) {
+      if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
+      if (modmNormKey(h).indexOf('inch') !== -1) {
+        return String(cells[h] || '');
+      }
+    }
+    return '';
+  }
+
+  // v1.3.16: first non-empty non-key column value (picker preview).
+  // Returns '' when there is no second column.
+  function modmRowSecondCol(nr) {
+    var cells = (nr && nr.cells) || {};
+    for (var h in cells) {
+      if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
+      if (nr.keyHeader && h === nr.keyHeader) { continue; }
+      var v = String(cells[h] || '').replace(/\s+/g, ' ').trim();
+      if (v) { return v; }
+    }
+    return '';
+  }
 
   // v1.3.12: article-cell normalization — strip ALL whitespace
   // (spaces/nbsp/tabs) BEFORE validation. cellText already collapsed runs
@@ -2398,9 +2562,14 @@
   // v1.3.12: user-facing article text — the raw cell text when
   // normalization changed it, otherwise the stored key. Keys and
   // comparisons always use row.article (normalized).
+  // v1.3.16: also accepts generic rows ({key, keyRaw}).
   function modmArticleDisplay(r) {
     if (r && r.articleRaw) { return String(r.articleRaw); }
-    return String((r && r.article) || '');
+    if (r && r.article !== undefined && r.article !== null &&
+        String(r.article) !== '') { return String(r.article); }
+    if (r && r.keyRaw) { return String(r.keyRaw); }
+    if (r && r.key !== undefined && r.key !== null) { return String(r.key); }
+    return '';
   }
 
   // v1.3.7: dash-normalized size form. Collapses '25 - 32' → '25-32',
@@ -2489,11 +2658,15 @@
     if (Object.prototype.toString.call(s.sizes) !== '[object Array]' ||
         !s.sizes.length) { return false; }
     for (var i = 0; i < s.sizes.length; i++) {
-      var r = s.sizes[i];
-      // v1.3.3 (R2): single consistent rule — the parser drops empty-sizeD
-      // rows into skippedDetails («нет диаметра», counted in the 10% gate),
-      // so the validator no longer separately rejects them here.
-      if (!r || !MODM_ARTICLE_RE.test(String(r.article || ''))) { return false; }
+      // v1.3.16: both shapes — generic rows ({key, cells, keyLike}) and
+      // legacy named-field rows (migrated via modmNormalizeRow). Every key
+      // must be non-empty; the article regex applies only when the key
+      // column is code-like (legacy rows are always code-like).
+      var nr = modmNormalizeRow(s.sizes[i]);
+      if (!nr || !String(nr.key || '').trim()) { return false; }
+      if (nr.keyLike && !MODM_ARTICLE_RE.test(modmNormArticle(nr.key))) {
+        return false;
+      }
     }
     return true;
   }
@@ -2542,121 +2715,162 @@
     return s;
   }
 
-  // Parse the parent DETAIL_TEXT size table into rows. Column mapping goes
-  // by header text (order-tolerant); returns { rows, skipped, skippedDetails }.
+  // v1.3.16: column-agnostic parse of the parent DETAIL_TEXT size table.
+  // The LARGEST outermost table with >= MODM_TABLE_MIN_ROWS data rows wins
+  // (no header-keyword check — any columns work). Header row = first tr
+  // (original texts kept for display/tokens and stored as cells keys); the
+  // key column comes from modmDetectKeyColumn (bridge series_fill.py
+  // parity). Each row = { key, cells, keyLike } (+ keyRaw when whitespace
+  // normalization changed the key, + keyHeader). Skip rules: empty key ->
+  // skipped («пустой ключ»); the article regex gates ONLY code-like keys.
+  // Returns { rows, skipped, skippedDetails, reason, headers, keyCol,
+  // keyHeader, keyLike } — reason is 'no_table' when no table qualifies.
   // F6: skipped rows carry per-row diagnostics (sheet row number + reason).
   function modmParseParentSizes(detailHtml) {
-    var out = [];
-    var skipped = 0;
-    var skippedDetails = [];
+    function emptyResult() {
+      return { rows: [], skipped: 0, skippedDetails: [], reason: 'no_table',
+               headers: [], keyCol: 0, keyHeader: '', keyLike: false };
+    }
     var holder = null;
     try {
       holder = document.createElement('div');
       holder.innerHTML = modmDecodeEntities(detailHtml);
     } catch (e) {
-      return { rows: out, skipped: 0, skippedDetails: [] };
+      return emptyResult();
     }
-    var tables = holder.querySelectorAll('table');
-    var sizeTable = null;
-    for (var t = 0; t < tables.length; t++) {
-      var headCells = tables[t].querySelectorAll('tr');
-      if (!headCells.length) { continue; }
-      var headText = modmNormKey(headCells[0].textContent);
-      if (headText.indexOf('\u0430\u0440\u0442\u0438\u043a\u0443\u043b') !== -1 &&
-          headText.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440 \u0442\u0440\u0443\u0431\u044b') !== -1) {
-        sizeTable = tables[t];
-        break;
+    var all = null;
+    try { all = holder.querySelectorAll('table'); } catch (e2) { all = []; }
+    // Outermost tables only (bridge parse_html_tables parity: nested-table
+    // text still lands in the cell, never as structure).
+    var tables = [];
+    var t;
+    for (t = 0; t < all.length; t++) {
+      var nested = false;
+      try {
+        var pe = all[t].parentElement;
+        while (pe) {
+          if ((pe.tagName || '').toLowerCase() === 'table') {
+            nested = true;
+            break;
+          }
+          pe = pe.parentElement;
+        }
+      } catch (e3) { nested = false; }
+      if (!nested) { tables.push(all[t]); }
+    }
+    function ownTrs(table) {
+      // Rows physically belonging to this table (nested-table rows excluded).
+      var found = [];
+      var list = null;
+      try { list = table.querySelectorAll('tr'); } catch (e) { list = []; }
+      for (var i = 0; i < list.length; i++) {
+        try {
+          if (list[i].closest && list[i].closest('table') !== table) { continue; }
+        } catch (e2) {}
+        found.push(list[i]);
+      }
+      return found;
+    }
+    function ownCells(table, tr) {
+      var found = [];
+      var list = null;
+      try { list = tr.querySelectorAll('td, th'); } catch (e) { list = []; }
+      for (var i = 0; i < list.length; i++) {
+        try {
+          if (list[i].closest && list[i].closest('table') !== table) { continue; }
+        } catch (e2) {}
+        found.push(list[i]);
+      }
+      return found;
+    }
+    function cellStr(td) {
+      return String(td.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+    // Largest table by data-row count (header = first tr).
+    var best = null;
+    var bestOwn = null;
+    var bestCount = -1;
+    for (t = 0; t < tables.length; t++) {
+      var own = ownTrs(tables[t]);
+      var dataCount = own.length > 0 ? own.length - 1 : 0;
+      if (dataCount >= MODM_TABLE_MIN_ROWS && dataCount > bestCount) {
+        best = tables[t];
+        bestOwn = own;
+        bestCount = dataCount;
       }
     }
-    if (!sizeTable) { return { rows: out, skipped: 0, skippedDetails: [] }; }
-    // Map column indexes from the header row.
-    var headerCells = sizeTable.querySelectorAll('tr')[0]
-      .querySelectorAll('td, th');
-    var col = { article: -1, type: -1, inch: -1, sizeD: -1, sxb: -1,
-                nut: -1, thread: -1, b: -1, h: -1, z: -1, load: -1 };
-    for (var c = 0; c < headerCells.length; c++) {
-      var h = modmNormKey(headerCells[c].textContent);
-      if (h.indexOf('\u0430\u0440\u0442\u0438\u043a\u0443\u043b') !== -1) { col.article = c; }
-      else if (h === '\u0442\u0438\u043f') { col.type = c; }
-      // v1.3.9: contains-'\u0440\u0430\u0437\u043c\u0435\u0440'-and-not-'\u0434\u0438\u0430\u043c\u0435\u0442\u0440' — the real header
-      // is '\u0420\u0430\u0437\u043c\u0435\u0440(inch)' (norm: with '(inch)' suffix), which the old exact
-      // match never caught (row.inch was always '').
-      else if (h.indexOf('\u0440\u0430\u0437\u043c\u0435\u0440') !== -1 &&
-               h.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440') === -1) { col.inch = c; }
-      else if (h.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440 \u0442\u0440\u0443\u0431\u044b') !== -1) { col.sizeD = c; }
-      else if (h.replace(/\s/g, '').indexOf('sxb') !== -1) { col.sxb = c; }
-      else if (h.indexOf('\u0440\u0435\u0437\u044c\u0431') !== -1) { col.thread = c; }
-      else if (h.indexOf('\u0433\u0430\u0439\u043a') !== -1) { col.nut = c; }
-      else if (h.indexOf('\u0448\u0438\u0440\u0438\u043d\u0430') !== -1) { col.b = c; }
-      else if (h.indexOf('\u0432\u044b\u0441\u043e\u0442\u0430') !== -1) {
-        // "\u0432\u044b\u0441\u043e\u0442\u0430 h" vs "\u0432\u044b\u0441\u043e\u0442\u0430 z": tell apart
-        // by the trailing letter.
-        if (/h\b/.test(h)) { col.h = c; }
-        else if (/z\b/.test(h)) { col.z = c; }
-      }
-      else if (h.indexOf('\u043d\u0430\u0433\u0440\u0443\u0437\u043a') !== -1) { col.load = c; }
+    if (!best || !bestOwn) { return emptyResult(); }
+    var headOwn = ownCells(best, bestOwn[0]);
+    if (!headOwn.length) { return emptyResult(); }
+    var headers = [];
+    var hi;
+    for (hi = 0; hi < headOwn.length; hi++) {
+      var ht = cellStr(headOwn[hi]);
+      headers.push(ht !== '' ? ht : ('Колонка ' + (hi + 1)));
     }
-    // Fallback for the H/Z ambiguity (bold letters may vanish in some
-    // normalizations): assign by position 8/9 when headers are unmapped.
-    if (col.h === -1 || col.z === -1) {
-      if (headerCells.length >= 11) {
-        if (col.h === -1) { col.h = 8; }
-        if (col.z === -1) { col.z = 9; }
+    // De-duplicate verbatim headers so the cells map stays lossless.
+    var seenHeaders = {};
+    for (hi = 0; hi < headers.length; hi++) {
+      var hn = headers[hi];
+      if (seenHeaders[hn]) {
+        seenHeaders[hn]++;
+        headers[hi] = hn + ' (' + seenHeaders[hn] + ')';
+      } else {
+        seenHeaders[hn] = 1;
       }
     }
-    var trs = sizeTable.querySelectorAll('tr');
-    function cellText(tr, idx) {
-      if (idx < 0) { return ''; }
-      var tds = tr.querySelectorAll('td, th');
-      if (idx >= tds.length) { return ''; }
-      return String(tds[idx].textContent || '').replace(/\s+/g, ' ').trim();
+    var width = headers.length;
+    var data = [];
+    var dr;
+    for (dr = 1; dr < bestOwn.length; dr++) {
+      var tds = ownCells(best, bestOwn[dr]);
+      var rowArr = [];
+      for (var ci = 0; ci < tds.length; ci++) {
+        rowArr.push(cellStr(tds[ci]));
+      }
+      while (rowArr.length < width) { rowArr.push(''); }
+      data.push(rowArr);
     }
-    for (var r = 1; r < trs.length; r++) {
-      var articleRaw = cellText(trs[r], col.article);
-      if (!articleRaw) {
+    var keyInfo = modmDetectKeyColumn(headers, data);
+    var keyCol = keyInfo.col;
+    var keyLike = keyInfo.codeLike;
+    var out = [];
+    var skipped = 0;
+    var skippedDetails = [];
+    for (var r = 0; r < data.length; r++) {
+      var keyRaw = data[r][keyCol] || '';
+      if (!keyRaw) {
         skipped++;
-        skippedDetails.push({ row: r + 1, reason: 'пустой артикул', article: '' });
+        skippedDetails.push({ row: r + 2, reason: 'пустой ключ', article: '' });
         continue;
       }
-      // v1.3.12: whitespace INSIDE the article is part of the value —
-      // normalize (strip all whitespace) FIRST, then validate the
-      // normalized form. The normalized string is the stored key.
-      var article = modmNormArticle(articleRaw);
-      if (!MODM_ARTICLE_RE.test(article)) {
-        skipped++;
-        skippedDetails.push({ row: r + 1, reason: 'артикул не код (4–24 знаков после удаления пробелов, минимум 2 цифры)', article: articleRaw });
-        continue;
+      var key = keyRaw;
+      var keyRawKeep = null;
+      if (keyLike) {
+        // v1.3.12 semantics: whitespace INSIDE the key is part of the
+        // value — normalize (strip all whitespace) FIRST, then validate
+        // the normalized form. The normalized string is the stored key.
+        var keyNorm = modmNormArticle(keyRaw);
+        if (!MODM_ARTICLE_RE.test(keyNorm)) {
+          skipped++;
+          skippedDetails.push({ row: r + 2, reason: 'артикул не код (4–24 знаков после удаления пробелов, минимум 2 цифры)', article: keyRaw });
+          continue;
+        }
+        key = keyNorm;
+        if (keyRaw !== keyNorm) { keyRawKeep = keyRaw; }
       }
-      // v1.3.3 (R2): empty sizeD rows are dropped here (not in the
-      // validator) and count toward the same >10% skipped gate.
-      // v1.3.7: sizeD normalized at parse (dash-spacing collapsed) BEFORE
-      // storing — name build, PROP[798] value and picker labels all use
-      // the normalized form. The inch column is never normalized.
-      var sizeD = modmNormSizeD(cellText(trs[r], col.sizeD));
-      if (!sizeD.trim()) {
-        skipped++;
-        skippedDetails.push({ row: r + 1, reason: 'нет диаметра', article: articleRaw });
-        continue;
+      var cells = {};
+      for (var c = 0; c < width; c++) {
+        cells[headers[c]] = data[r][c] || '';
       }
-      var newRow = {
-        article: article,
-        type: cellText(trs[r], col.type),
-        inch: cellText(trs[r], col.inch),
-        sizeD: sizeD,
-        sxbRaw: cellText(trs[r], col.sxb),
-        nutRaw: cellText(trs[r], col.nut),
-        threadRaw: cellText(trs[r], col.thread),
-        widthB: cellText(trs[r], col.b),
-        heightH: cellText(trs[r], col.h),
-        zRaw: cellText(trs[r], col.z),
-        loadRaw: cellText(trs[r], col.load)
-      };
-      // v1.3.12: keep the raw cell text for honest display/messages when
-      // normalization changed it ('512 12' shows raw, keys normalized).
-      if (articleRaw !== article) { newRow.articleRaw = articleRaw; }
+      var newRow = { key: key, cells: cells, keyLike: keyLike,
+                     keyHeader: headers[keyCol] };
+      if (keyRawKeep !== null) { newRow.keyRaw = keyRawKeep; }
       out.push(newRow);
     }
-    return { rows: out, skipped: skipped, skippedDetails: skippedDetails };
+    return { rows: out, skipped: skipped, skippedDetails: skippedDetails,
+             reason: 'ok', headers: headers, keyCol: keyCol,
+             keyHeader: headers[keyCol], keyLike: keyLike };
   }
 
   // Resolve the live input inside tr#tr_PROPERTY_<pid>: walks the row (never
@@ -2849,7 +3063,21 @@
         ' (ID ' + pid + ')'
       : 'Серия: не записана (ID ' + pid + ')';
     var parts = [];
-    if (modmValidSeries(series)) { parts.push('размеров: ' + series.sizes.length); }
+    if (modmValidSeries(series)) {
+      parts.push('размеров: ' + series.sizes.length);
+      // v1.3.16: generic series report the detected key column + columns.
+      var keyH = series.keyHeader ||
+        (modmNormalizeRow(series.sizes[0]) || {}).keyHeader || '';
+      if (keyH) { parts.push('ключ — «' + keyH + '»'); }
+      var colNames = series.headers && series.headers.length
+        ? series.headers
+        : Object.keys((modmNormalizeRow(series.sizes[0]) || {}).cells || {});
+      if (colNames.length) {
+        var shown = colNames.slice(0, MODM_COLUMN_PREVIEW_COUNT).join(', ');
+        if (colNames.length > MODM_COLUMN_PREVIEW_COUNT) { shown += ', …'; }
+        parts.push('колонки: ' + shown);
+      }
+    }
     else { parts.push('серия НЕ записана'); }
     if (modmValidTemplate(tpl)) {
       parts.push('шаблон: размер ' + tpl.templateSizeD);
@@ -2867,12 +3095,28 @@
       ph.textContent = '— выберите размер —';
       sel.appendChild(ph);
       if (modmValidSeries(series)) {
+        // v1.3.16: option label = key + first non-key column preview;
+        // value = row index (duplicate-key safe). Legacy named-field
+        // series keep the old article value + sizeD label.
+        var isGeneric = !!(series.keyHeader ||
+          (series.sizes[0] && series.sizes[0].cells));
         for (var i = 0; i < series.sizes.length; i++) {
           var r = series.sizes[i];
           var opt = document.createElement('option');
-          opt.value = r.article;
-          opt.textContent = r.sizeD + ' — артикул ' +
-            modmArticleDisplay(r);
+          if (isGeneric) {
+            var nr = modmNormalizeRow(r) || { key: '', cells: {} };
+            opt.value = String(i);
+            var preview = modmRowSecondCol(nr);
+            if (preview.length > MODM_PICKER_PREVIEW_LEN) {
+              preview = preview.slice(0, MODM_PICKER_PREVIEW_LEN) + '…';
+            }
+            opt.textContent = modmRowKeyDisplay(nr) +
+              (preview ? ' — ' + preview : '');
+          } else {
+            opt.value = r.article;
+            opt.textContent = r.sizeD + ' — артикул ' +
+              modmArticleDisplay(r);
+          }
           sel.appendChild(opt);
         }
       }
@@ -2983,36 +3227,48 @@
       return;
     }
     var parsed = modmParseParentSizes(ta.value);
-    if (parsed.rows.length < 5) {
+    if (parsed.rows.length < MODM_TABLE_MIN_ROWS) {
       modmStatus('Таблица размеров не распознана: строк ' + parsed.rows.length +
-        ' (нужно ≥5), пропущено ' + parsed.skipped +
-        '. У родителя должна быть таблица с колонками Артикул/Диаметр/s x b/…', true);
+        ' (нужно ≥' + MODM_TABLE_MIN_ROWS + '). В описании родителя ' +
+        'не найдено таблицы с данными.', true);
       warn('mod-master: parent parse got ' + parsed.rows.length + ' rows, skipped ' +
-        parsed.skipped);
+        parsed.skipped + ', reason ' + parsed.reason);
       return;
     }
-    // F6: one bad row must not kill the series — reject only when >10% of
-    // table rows are bad; otherwise store with a per-row warning list.
+    // F6: one bad row must not kill the series. v1.3.16: the >10% gate
+    // applies ONLY to code-like keys; generic keys use the >25% gate.
     var totalRows = parsed.rows.length + parsed.skipped;
-    if (totalRows > 0 && parsed.skipped / totalRows > 0.10) {
+    var skipLimit = parsed.keyLike ? 0.10 : MODM_GENERIC_MAX_SKIP;
+    var skipPct = parsed.keyLike ? '10%' : '25%';
+    if (totalRows > 0 && parsed.skipped / totalRows > skipLimit) {
       var badList = parsed.skippedDetails.slice(0, 8).map(function (d) {
         return 'строка ' + d.row + ' (' + (d.article || d.reason) + ')';
       }).join('; ');
-      modmStatus('Слишком много плохих строк: ' + parsed.skipped + ' из ' +
-        totalRows + ' (>10%): ' + badList +
+      var badMsg = 'Слишком много плохих строк: ' + parsed.skipped + ' из ' +
+        totalRows + ' (>' + skipPct + '): ' + badList +
         (parsed.skipped > 8 ? '…' : '') + '. Проверьте таблицу родителя. ' +
-        'Распознано ' + parsed.rows.length + ' из ' + totalRows + ' строк — ' +
-        'если значения в таблице корректны, напишите разработчику ' +
-        '(что за артикулы, кириллица/латиница/прочее).', true);
+        'Распознано ' + parsed.rows.length + ' из ' + totalRows + ' строк';
+      if (parsed.keyLike) {
+        badMsg += ' — если значения в таблице корректны, напишите ' +
+          'разработчику (что за артикулы, кириллица/латиница/прочее).';
+      } else {
+        badMsg += '.';
+      }
+      modmStatus(badMsg, true);
       warn('mod-master: series rejected, bad-row ratio ' +
         parsed.skipped + '/' + totalRows);
       return;
     }
     // F3: boltTail was write-only memory — dropped from the store.
     // v1.3.4: parent-common series fields (value+text at harvest time).
+    // v1.3.16: generic table shape (headers + key column) stored alongside.
     var commonRes = modmHarvestCommon();
     var series = { parentId: String(parentId), parentName: parentName,
                    sizes: parsed.rows,
+                   headers: parsed.headers,
+                   keyCol: parsed.keyCol,
+                   keyHeader: parsed.keyHeader,
+                   keyLike: parsed.keyLike,
                    common: commonRes.common,
                    savedAt: new Date().toISOString() };
     if (!modmSet(modmSeriesKey(parentId), series)) {
@@ -3021,7 +3277,16 @@
     }
     modmSet('last', { parentId: String(parentId) });
     modmRefreshInfo();
-    var msg = 'Серия записана: ' + parsed.rows.length + ' размеров.';
+    // v1.3.16: the success message reports what was captured — row count,
+    // key header and column list (up to ~5 names).
+    var capturedCols = (parsed.headers || []).slice(0, MODM_COLUMN_PREVIEW_COUNT)
+      .join(', ');
+    if ((parsed.headers || []).length > MODM_COLUMN_PREVIEW_COUNT) {
+      capturedCols += ', …';
+    }
+    var msg = 'Серия записана: ' + parsed.rows.length + ' размеров, ' +
+      'ключ — «' + (parsed.keyHeader || 'колонка 1') + '»' +
+      (capturedCols ? ' (колонки: ' + capturedCols + ').' : '.');
     if (parsed.skipped) {
       var warnList = parsed.skippedDetails.slice(0, 8).map(function (d) {
         return 'строка ' + d.row + ' (' + (d.article || d.reason) + ')';
@@ -3125,9 +3390,13 @@
         var seriesForTpl = modmGet(modmSeriesKey(parentId));
         if (modmValidSeries(seriesForTpl)) {
           for (var si = 0; si < seriesForTpl.sizes.length; si++) {
-            var srow = seriesForTpl.sizes[si];
-            if (modmNormSizeD(srow.sizeD || '') === templateSizeD) {
-              inchTokenRaw = String(srow.inch || '')
+            // v1.3.16: normalized row — size match via the size column
+            // (legacy: sizeD; generic: size column or key), inch via the
+            // legacy inch column when present.
+            var snr = modmNormalizeRow(seriesForTpl.sizes[si]);
+            if (!snr) { continue; }
+            if (modmNormSizeD(modmRowSizeValue(snr).value || '') === templateSizeD) {
+              inchTokenRaw = String(modmRowInchValue(snr) || '')
                 .replace(/\u00a0/g, ' ').trim();
               break;
             }
@@ -3202,7 +3471,17 @@
     return { parentId: pid, series: series, tpl: tpl };
   }
 
-  function modmBuildDesc(tpl, row) {
+  // v1.3.16: generic description builder. nr is a NORMALIZED row
+  // (modmNormalizeRow). (i) First-paragraph size swap stays: oldSize =
+  // templateSizeD, newSize = size-column value or key (dash-tolerant
+  // regex, verified — a no-op is failure). (ii) Vertical table: one table
+  // row per column (ALL columns, key column included) — template rows
+  // whose key cell matches a column header (normalized) get the new value;
+  // notation conversion applies to every non-key, non-size column (size
+  // and key values stay verbatim); columns with no template row are
+  // APPENDED as cloned rows (the reference table/row/cell attrs stay
+  // intact); a bare «Размер» '-'/'—'/empty cell becomes newSize + ' мм'.
+  function modmBuildDesc(tpl, nr) {
     var holder = null;
     try {
       holder = document.createElement('div');
@@ -3210,8 +3489,9 @@
     } catch (e) {
       return { html: null, sizeSwapped: false };
     }
+    var sizeInfo = modmRowSizeValue(nr);
     var oldSize = modmNormSizeD(tpl.templateSizeD || '');
-    var newSize = modmNormSizeD(row.sizeD || '');
+    var newSize = modmNormSizeD(sizeInfo.value || '');
     // (i) First-sentence size: replace inside the first paragraph only.
     // v1.3.7: dash-tolerant — normalized oldSize ('25-32') also matches
     // '25 - 32' / en-em-dash variants in the stored description (covers
@@ -3237,48 +3517,64 @@
         sizeSwapped = true;
       }
     } catch (e) { /* sizeSwapped stays false -> honest manual */ }
-    // (ii) Vertical "Размеры" table: match key cells, set value cells.
+    // (ii) Vertical table, generic: match key cells, set value cells.
     var trs = holder.querySelectorAll('tr');
-    var want = {
-      d: newSize,
-      sxb: modmConvertNotation(row.sxbRaw),
-      nut: modmConvertNotation(row.nutRaw),
-      thread: modmConvertNotation(row.threadRaw),
-      b: modmConvertNotation(row.widthB),
-      h: modmConvertNotation(row.heightH),
-      z: modmConvertNotation(row.zRaw),
-      load: modmConvertNotation(row.loadRaw)
-    };
-    for (var i = 0; i < trs.length; i++) {
-      var tds = trs[i].querySelectorAll('td, th');
-      if (tds.length < 2) { continue; }
-      var key = modmNormKey(tds[0].textContent);
-      var val = null;
-      if (key === '\u0440\u0430\u0437\u043c\u0435\u0440' || key === 'размер,') {
-        // Nit (b): the vertical table's own «Размер» row carries a '-' —
-        // replace it with the size + ' мм'. Anything else named Размер
-        // (e.g. an inch-size row) is left untouched.
-        var cur = '';
-        try { cur = modmNormKey(tds[1].textContent); } catch (e) {}
-        if ((cur === '-' || cur === '' || cur === '—') && newSize) {
-          try { tds[1].textContent = newSize + ' мм'; } catch (e) {}
+    var cells = (nr && nr.cells) || {};
+    var colList = [];
+    for (var h in cells) {
+      if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
+      var rawV = String(cells[h] === null || cells[h] === undefined ? '' : cells[h]);
+      var isKeyCol = !!(nr.keyHeader && h === nr.keyHeader);
+      var isSizeCol = !!(sizeInfo.from && h === sizeInfo.from);
+      colList.push({ header: h, norm: modmNormKey(h),
+                     value: (!isKeyCol && !isSizeCol) ? modmConvertNotation(rawV) : rawV });
+    }
+    // Reference row for appended columns (a clone keeps table/row/cell attrs).
+    var refRow = null;
+    var ri;
+    for (ri = 0; ri < trs.length; ri++) {
+      var rtds = trs[ri].querySelectorAll('td, th');
+      if (rtds.length >= 2) { refRow = trs[ri]; break; }
+    }
+    for (var ci = 0; ci < colList.length; ci++) {
+      var col = colList[ci];
+      var matched = false;
+      for (ri = 0; ri < trs.length; ri++) {
+        var tds = trs[ri].querySelectorAll('td, th');
+        if (tds.length < 2) { continue; }
+        var tkey = '';
+        try { tkey = modmNormKey(tds[0].textContent); } catch (e) { continue; }
+        if (tkey !== col.norm) { continue; }
+        matched = true;
+        // Ex-(nit b): the vertical table's own «Размер» row carries a '-' —
+        // replace it with the size + ' мм'. A non-empty column value wins
+        // over the placeholder rule.
+        if ((col.norm === 'размер' || col.norm === 'размер,') && newSize &&
+            (col.value === '' || col.value === '-' || col.value === '\u2014')) {
+          var cur = '';
+          try { cur = modmNormKey(tds[1].textContent); } catch (e2) {}
+          if (cur === '-' || cur === '' || cur === '\u2014') {
+            try { tds[1].textContent = newSize + ' мм'; } catch (e3) {}
+            continue;
+          }
         }
-        continue;
+        if (col.value !== '') {
+          try { tds[1].textContent = col.value; } catch (e4) {}
+        }
       }
-      else if (key.indexOf('\u0434\u0438\u0430\u043c\u0435\u0442\u0440 \u0442\u0440\u0443\u0431\u044b') !== -1) { val = want.d; }
-      else if (key.replace(/\s/g, '').indexOf('sxb') !== -1) { val = want.sxb; }
-      else if (key.indexOf('\u0440\u0435\u0437\u044c\u0431') !== -1) { val = want.thread; }
-      else if (key.indexOf('\u0433\u0430\u0439\u043a') !== -1) { val = want.nut; }
-      else if (key.indexOf('\u0448\u0438\u0440\u0438\u043d\u0430') !== -1) { val = want.b; }
-      else if (key.indexOf('\u0432\u044b\u0441\u043e\u0442\u0430') !== -1) {
-        if (/h\b/.test(key)) { val = want.h; }
-        else if (/z\b/.test(key)) { val = want.z; }
-        else { continue; }
-      }
-      else if (key.indexOf('\u043d\u0430\u0433\u0440\u0443\u0437\u043a') !== -1) { val = want.load; }
-      else { continue; }
-      if (val !== null && val !== '') {
-        try { tds[1].textContent = val; } catch (e) {}
+      if (!matched && col.value !== '') {
+        // Column missing from the template table — append a styled clone.
+        try {
+          if (refRow && refRow.parentNode) {
+            var fresh = refRow.cloneNode(true);
+            var ftds = fresh.querySelectorAll('td, th');
+            if (ftds.length >= 2) {
+              ftds[0].textContent = col.header;
+              ftds[1].textContent = col.value;
+              refRow.parentNode.appendChild(fresh);
+            }
+          }
+        } catch (e5) { /* append is best-effort */ }
       }
     }
     // v1.3.10: owner rule — plain <li> in generated descriptions: strip
@@ -3350,25 +3646,41 @@
     }
     var sel = document.getElementById('bcf5mm-size');
     // F4: explicit choice only — no silent default, no single-size auto-pick.
-    var article = sel && sel.value ? String(sel.value) : null;
+    // v1.3.16: generic series resolve by row index (duplicate-key safe);
+    // legacy named-field series keep the article match.
+    var selVal = sel && sel.value !== '' ? String(sel.value) : null;
     var row = null;
-    for (var i = 0; i < st.series.sizes.length; i++) {
-      if (String(st.series.sizes[i].article) === String(article)) {
-        row = st.series.sizes[i];
-        break;
+    var selGeneric = !!(st.series.keyHeader ||
+      (st.series.sizes[0] && st.series.sizes[0].cells));
+    if (selVal !== null) {
+      if (selGeneric) {
+        var selIdx = parseInt(selVal, 10);
+        if (!isNaN(selIdx) && st.series.sizes[selIdx]) {
+          row = st.series.sizes[selIdx];
+        }
+      } else {
+        for (var i = 0; i < st.series.sizes.length; i++) {
+          if (String(st.series.sizes[i].article) === selVal) {
+            row = st.series.sizes[i];
+            break;
+          }
+        }
       }
     }
     if (!row) {
       modmStatus('Выберите размер в списке (панель «Модификации»).', true);
       return;
     }
+    var headNr = modmNormalizeRow(row) || { key: '', cells: {} };
+    var headSize = String(modmRowSizeValue(headNr).value || '');
+    var headKeyWord = headNr.keyLike ? 'артикул' : 'ключ';
     openOverlayShell(String(pageId));
     // Retitle the shared shell: this is a mod-master preview, not a bridge plan.
     try {
       var head = document.getElementById('bcf5-head');
       if (head) {
-        head.innerHTML = 'Модификация ' + escHtml(row.sizeD) +
-          ' <small>артикул ' + escHtml(modmArticleDisplay(row)) +
+        head.innerHTML = 'Модификация ' + escHtml(headSize) +
+          ' <small>' + headKeyWord + ' ' + escHtml(modmArticleDisplay(row)) +
           ' · родитель ' + escHtml(st.parentId) + '</small>' +
           '<span id="bcf5-close" title="Закрыть">✕</span>';
         document.getElementById('bcf5-close').onclick = function () {
@@ -3488,7 +3800,11 @@
   // untouched (unchanged behavior, honest). The template keeps the
   // original size suffix verbatim; NBSP chars stay verbatim,
   // only ASCII double spaces and '&nbsp;' repeats collapse at the seam.
-  function modmBuildName(nameTemplate, sizeD, inchRaw) {
+  // v1.3.16: generic {…} tokens — any token whose … matches
+  // (normalized) one of the row's header texts resolves to that column's
+  // value. Unresolvable tokens stay literal and land in .unresolved (no
+  // silent garbage). Returns { text, unresolved }.
+  function modmBuildName(nameTemplate, sizeD, inchRaw, optRow) {
     var out = String(nameTemplate).split('{SIZE}')
       .join(String(sizeD === null || sizeD === undefined ? '' : sizeD));
     if (out.indexOf('{INCH}') !== -1) {
@@ -3501,22 +3817,90 @@
         out = out.split('{INCH}').join('');
       }
     }
+    var unresolved = [];
+    if (optRow && optRow.cells && typeof optRow.cells === 'object') {
+      out = out.replace(/\{([^{}]+)\}/g, function (m, tok) {
+        var nt = modmNormKey(tok);
+        if (!nt) { return m; }
+        for (var h in optRow.cells) {
+          if (!Object.prototype.hasOwnProperty.call(optRow.cells, h)) { continue; }
+          if (modmNormKey(h) === nt) {
+            var v = optRow.cells[h];
+            return String(v === null || v === undefined ? '' : v);
+          }
+        }
+        if (unresolved.indexOf(tok) === -1) { unresolved.push(tok); }
+        return m;
+      });
+    } else {
+      var left = out.match(/\{([^{}]+)\}/g) || [];
+      for (var li = 0; li < left.length; li++) {
+        var tok2 = left[li].slice(1, -1);
+        if (unresolved.indexOf(tok2) === -1) { unresolved.push(tok2); }
+      }
+    }
     out = out.replace(/ {2,}/g, ' ');
     out = out.replace(/(&nbsp;){2,}/g, '&nbsp;');
-    return out.replace(/^\s+|\s+$/g, '');
+    return { text: out.replace(/^\s+|\s+$/g, ''), unresolved: unresolved };
   }
 
   function modmBuildRows(st, row) {
     var rows = [];
-    var built = modmBuildDesc(st.tpl, row);
+    // v1.3.16: normalized row — legacy named-field memories flow through
+    // modmNormalizeRow, so every consumer below is column-agnostic.
+    var nr = modmNormalizeRow(row) ||
+      { key: '', cells: {}, keyLike: false, keyRaw: null, keyHeader: '' };
+    var keyDisplay = modmRowKeyDisplay(nr);
+    var sizeInfo = modmRowSizeValue(nr);
+    var sizeRaw = String(sizeInfo.value || '');
+    var built = modmBuildDesc(st.tpl, nr);
     var newDesc = built && built.html ? built.html : null;
     var sizeSwapFailed = !built || !built.sizeSwapped;
     // v1.3.8: fill-time sizeD normalization — pre-1.3.7 series records
     // ('25 - 32' style) flow raw from localStorage; normalize at the point
     // of use so legacy memories stay safe without re-harvest. The stored
     // record itself is NOT rewritten here.
-    var sizeD = modmNormSizeD(row.sizeD || '');
-    // PROP[798] clamp diameter.
+    var sizeD = modmNormSizeD(sizeRaw);
+    // v1.3.16: PROP[104] articul — offered again (the v1.3.5 manual-only
+    // rule is lifted), but ONLY when the key looks like a code. Other keys
+    // stay manual with an honest note.
+    var p104 = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
+    var fid104 = p104 ? p104.getAttribute('name') : 'PROP[' + MODM_FIELDS.ARTICLE + ']';
+    if (nr.keyLike && nr.key) {
+      var cur104 = p104 ? String(p104.value || '') : '';
+      var same104 = !!p104 && cur104.trim() !== '' &&
+        cur104.trim() === String(nr.key).trim();
+      rows.push({
+        missingEl: !p104,
+        alreadyFilled: same104,
+        item: { field_id: fid104,
+                label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])',
+                value: String(nr.key),
+                confidence: 1, needs_manual_review: !p104,
+                note: !p104 ? ('строка PROP[' + MODM_FIELDS.ARTICLE + '] не найдена в форме')
+                  : (same104 ? 'уже правильное' : '') },
+        snapField: { field_id: fid104,
+                     label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', type: 'text',
+                     value: p104 ? p104.value : '' }
+      });
+    } else {
+      rows.push({
+        missingEl: !p104,
+        item: { field_id: fid104,
+                label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', value: '',
+                confidence: 0, needs_manual_review: true,
+                note: 'ключ «' + keyDisplay + '» не похож на код — ' +
+                  'артикул заполните вручную' },
+        snapField: { field_id: fid104,
+                     label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', type: 'text',
+                     value: p104 ? p104.value : '' }
+      });
+    }
+    // PROP[798]: the «размер» column value, else the key itself — the
+    // choice is logged in the row note.
+    var sizeNote = sizeInfo.from
+      ? ('из колонки «' + sizeInfo.from + '»')
+      : 'колонки «размер» нет — взят ключ';
     var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
     var fid798 = p798 ? p798.getAttribute('name') : 'PROP[' + MODM_FIELDS.SIZE + ']';
     rows.push({
@@ -3524,7 +3908,7 @@
       item: { field_id: fid798,
               label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', value: sizeD,
               confidence: 1, needs_manual_review: !p798,
-              note: p798 ? '' : 'строка PROP[' + MODM_FIELDS.SIZE + '] не найдена в форме' },
+              note: p798 ? sizeNote : ('строка PROP[' + MODM_FIELDS.SIZE + '] не найдена в форме') },
       snapField: { field_id: fid798,
                    label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', type: 'text',
                    value: p798 ? p798.value : '' }
@@ -3552,19 +3936,31 @@
     // otherwise, via the alreadyFilled rule below). Pre-1.3.6 memory has no
     // nameTemplate key: no row, honest flag for the renderer instead.
     var nameTpl = st && st.tpl ? st.tpl.nameTemplate : null;
+    // v1.3.16: a template with any {…} token (not just {SIZE}) fills —
+    // column tokens like {Обозначение по каталогу} count.
     var hasNameTpl = (typeof nameTpl === 'string') &&
-      nameTpl.indexOf('{SIZE}') !== -1;
+      (nameTpl.indexOf('{SIZE}') !== -1 || /\{[^{}]+\}/.test(nameTpl));
     if (hasNameTpl) {
-      var genName = modmBuildName(nameTpl, sizeD, row.inch);
+      // v1.3.16: {SIZE} = size-column value (or key fallback); {INCH} =
+      // legacy inch column; any other {Header} resolves against the row's
+      // own columns. Unresolvable tokens stay literal + flag attention.
+      var builtName = modmBuildName(nameTpl, sizeD, modmRowInchValue(nr), nr);
+      var genName = builtName.text;
+      var tokenNote = '';
+      if (builtName.unresolved.length) {
+        tokenNote = 'в шаблоне есть подстановки без колонки: ' +
+          builtName.unresolved.map(function (x) { return '{' + x + '}'; }).join(', ') +
+          ' — проверьте вручную';
+      }
       // v1.3.7: articul substitution — the template NAME carries the
       // TEMPLATE card's own articul (tpl.cardArticle, read from PROP[104]
       // at harvest); the generated NAME must carry the CHOSEN row's
-      // article instead. Exact \b-bounded token replace only (longer digit
-      // runs untouched). Absent tpl.cardArticle or row article → NAME left
-      // as-is + honest note (no silent wrong number).
+      // key instead (code-like keys only). Exact \b-bounded token replace
+      // only (longer digit runs untouched). Absent tpl.cardArticle or row
+      // key → NAME left as-is + honest note (no silent wrong number).
       var tplArticle = st && st.tpl && st.tpl.cardArticle
         ? String(st.tpl.cardArticle) : '';
-      var rowArticle = row && row.article ? String(row.article) : '';
+      var rowArticle = (nr.keyLike && nr.key) ? String(nr.key) : '';
       var articulNote = '';
       if (tplArticle && MODM_ARTICLE_RE.test(tplArticle) &&
           rowArticle && MODM_ARTICLE_RE.test(rowArticle)) {
@@ -3591,13 +3987,18 @@
       if (articulNote) {
         nameNote = nameNote ? (nameNote + ' ' + articulNote) : articulNote;
       }
+      if (tokenNote) {
+        nameNote = nameNote ? (nameNote + ' ' + tokenNote) : tokenNote;
+      }
+      var nameNeedsManual = !nameEl || !!builtName.unresolved.length;
       rows.push({
         lockExempt: true,
         alreadyFilled: nameOk,
         missingEl: !nameEl,
         item: { field_id: 'NAME',
                 label: 'Название (NAME)', value: genName,
-                confidence: 1, needs_manual_review: !nameEl,
+                confidence: nameNeedsManual ? 0 : 1,
+                needs_manual_review: nameNeedsManual,
                 note: nameNote },
         snapField: { field_id: 'NAME',
                      label: 'Название (NAME)', type: 'text',
@@ -3623,7 +4024,7 @@
               note: !newDesc ? 'не удалось построить описание'
                 : sizeSwapFailed
                   ? 'не удалось заменить размер в первом предложении — проверьте вручную'
-                  : 'описание по шаблону, размер ' + row.sizeD },
+                  : 'описание по шаблону, размер ' + sizeRaw + ' ' + sizeNote },
       snapField: { field_id: 'DETAIL_TEXT', label: 'Описание (DETAIL_TEXT)',
                    type: 'textarea',
                    value: curDescLen ? '(заполнено, ' + curDescLen + ' симв.)' : '' }
@@ -3659,8 +4060,11 @@
       var curRaw = rows[r].snapField ? rows[r].snapField.value : '(нет в снимке)';
       var review = it.needs_manual_review
         ? '<span class="bcf5-badge bcf5-review">ручная проверка</span>' : '';
+      // v1.3.16: normalized display size (size column or key).
+      var dispNr = modmNormalizeRow(row) || { key: '', cells: {} };
+      var dispSize = String(modmRowSizeValue(dispNr).value || '');
       var proposed = (it.field_id === 'DETAIL_TEXT')
-        ? '(HTML по шаблону, размер ' + row.sizeD + ', ' +
+        ? '(HTML по шаблону, размер ' + dispSize + ', ' +
           String(it.value || '').length + ' симв.)'
         : fmtProposed(it, rows[r].snapField);
       html += '<div class="bcf5-row' +
@@ -3699,17 +4103,22 @@
     }
     // v1.3.6: NAME left the manual list (it is auto-filled when the template
     // carries it); the re-harvest note joins the status when it does not.
-    var statusText = 'Модификация ' + row.sizeD + ' (артикул ' +
+    // v1.3.16: key wording follows the row (артикул/ключ); linking
+    // stays manual, articul is manual only for non-code keys.
+    var statNr = modmNormalizeRow(row) || { key: '', cells: {} };
+    var statSize = String(modmRowSizeValue(statNr).value || '');
+    var statKeyWord = statNr.keyLike ? 'артикул' : 'ключ';
+    var statusText = 'Модификация ' + statSize + ' (' + statKeyWord + ' ' +
       modmArticleDisplay(row) + '): отметьте нужные и нажмите «Применить отмеченные». ' +
-      'Артикул и остальные привязки (родитель и др.) — вручную. ' +
+      (statNr.keyLike ? '' : 'Артикул — вручную (ключ не похож на код). ') +
+      'Остальные привязки (родитель и др.) — вручную. ' +
       'Скрипт никогда не нажимает «Сохранить».';
     if (rows.nameMissing) {
       statusText += ' ' + NAME_MISSING_NOTE;
     }
     overlayStatus(statusText, false);
-    log('mod-master: preview rendered for article ' + row.article +
-      (row.articleRaw && row.articleRaw !== row.article
-        ? ' (raw "' + row.articleRaw + '")' : ''));
+    log('mod-master: preview rendered for key ' + modmArticleDisplay(row) +
+      ' (keyLike ' + (!!statNr.keyLike) + ')');
   }
 
   function modmApplyOneField(row, done) {
