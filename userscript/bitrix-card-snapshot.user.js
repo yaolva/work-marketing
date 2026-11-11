@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.22
+// @version      1.3.25
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,65 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.25 changelog (mod-master description: name-based size swap first,
+// NAME only-when-empty): strategy 1 for the first-paragraph size swap is
+// NEW and name-based — the reference card's NAME (tpl.refName, stored
+// verbatim at remember time, ends trimmed, capped at 500 chars) supplies
+// the old size span(s), the TARGET card's live NAME input supplies the new
+// one. Spans are whole-token 1..3-number x-joins ('10х125 мм', latin
+// x/X, × U+00D7 or cyrillic х/Х in any case, optional spaces around,
+// optional trailing мм/mm), longest window wins, canon reuses the v1.3.24
+// size canon; reference↔target spans pair by number-count in order of
+// appearance and the paired target span is spliced verbatim (her exact
+// name formatting, Cyrillic х kept) with the same tag-aware
+// first-<p>-then-others windowing, edge-punct tolerance and canon verify
+// as strategy 2. A bare single number in a name is too ambiguous, so
+// singles run only when NO x-form exists in either name, must carry
+// мм/mm, and swap only into suffixed desc spans (single-digit never).
+// Empty/unresolvable target NAME falls through to strategy 2 (v1.3.24
+// table composition, now second) then strategy 3 (v1.3.23 designation
+// code, now last); total fail keeps the description with an amber note
+// preferring the target name size («впишите размер … из названия этой
+// модификации в описании вручную»). NAME row: emitted only when the
+// target NAME input is empty — a filled NAME is never touched (the fill
+// summary reports «имя уже заполнено»). Old templates (no refName key)
+// stay valid and flow straight to strategies 2/3.
+// v1.3.24 changelog (mod-master description: size-composition swap,
+// visual-mode template remember): strategy 2 for the first-paragraph size
+// swap — when the template description carries a SIZE composed of table
+// columns ('10х125 мм' from O10/L125) instead of the designation code,
+// the reference row's numeric cells (table column order, key column
+// excluded) form candidate compositions (3-col, then 2-col, longest
+// first); the template text (first <p> first, then the other <p>s —
+// tables excluded, the per-column updater owns them) is scanned with the
+// same whole-token 1..6 windowing as strategy 1, canon-compared
+// (spaces/dashes stripped, x/variants unified, unit stripped); the match
+// records the text's separator character, spacing and unit suffix, and
+// the new row's SAME columns are joined in the SAME style ('12х150 мм').
+// Single-column candidates run only when no multi-column candidate
+// matched anywhere (suffixed spans preferred, bare spans first-only,
+// single-digit bare never). A span whose parsed numbers do not re-join
+// to the candidate canon never swaps (kills cross-token false joins like
+// '12 5' = '125'). Strategy 1 (designation-code swap) is untouched and
+// runs first. Total fail keeps the built description, needs_manual_review
+// and an amber note («размер в описании замените вручную: было …, стало
+// …»; nothing matched at all: «впишите размер <…> …»). The template
+// remember reads DETAIL_TEXT editor-aware (visual mode kept returning an
+// empty textarea) and stores the reference row identity (anchorKey/Idx)
+// for strategy 2 (old templates re-resolve by size/key at fill time).
+// v1.3.23 changelog (mod-master description: swap-fail no longer drops,
+// text-mode write): first-paragraph size swap is whitespace/dash-
+// insensitive (modmCanonCode compare — stored anchor 'S12M-SCLCR06' now
+// matches the raw template 'S12M-SCLCR 06'; every hit in the first <p> is
+// swapped to the new row's RAW text, table spacing kept; the verify step
+// is canon-compared too). A failed swap NO LONGER drops the description:
+// the built HTML stays in the preview with an amber note naming both
+// values, unchecked (unchecked-for-manual convention — check it yourself
+// after fixing the size by eye; the old apply block is gone). DETAIL_TEXT
+// apply tries the editor path first, then writes straight into the field
+// (native setter + input/change, bubbles) with editor-aware read-back —
+// source mode needs no switching; only both paths failing reports fail.
+// DETAIL_TEXT_TYPE untouched. All exclusion/hard rules untouched.
 // v1.3.22 changelog (canonical copied-field resolution): prop field
 // names embed the element id (PROP[32][268533:32] on the reference vs
 // PROP[32][268536:32] on the mod), so the stored verbatim name never
@@ -3619,7 +3678,14 @@
     var access = checkAccess();
     if (!access.ok) { modmStatus('Домен не в allowlist — действие запрещено.', true); return; }
     var ta = modmDetailTextarea();
-    var descHtml = ta ? String(ta.value || '') : '';
+    // v1.3.24: editor-aware read — the reference card's editor is in
+    // «визуальный редактор» (visual) mode, where the textarea is hidden
+    // and stale/empty; the live content sits in the BXHtmlEditor instance
+    // (snapshotTextareaValue falls back to GetContent). A raw .value read
+    // captured EMPTY here and the template was refused as «DETAIL_TEXT
+    // пуст». (The inch/name lookups below read plain inputs and the
+    // stored series rows, never the description — no same-issue reads.)
+    var descHtml = ta ? String(snapshotTextareaValue(ta, 'DETAIL_TEXT') || '') : '';
     if (!descHtml || descHtml.indexOf('<') === -1) {
       modmStatus('DETAIL_TEXT пуст — откройте готовую (заполненную) модификацию.', true);
       return;
@@ -3764,6 +3830,36 @@
     }
     if (nameTemplate) { tpl.nameTemplate = nameTemplate; }
     if (inchTokenRaw) { tpl.inchToken = inchTokenRaw; }
+    // v1.3.25: reference NAME for the name-based size swap (strategy 1 at
+    // fill time pairs tpl.refName spans with the target card's live NAME).
+    // Plain input read, ends trimmed, capped (NAMEs are short; old
+    // templates without the key stay valid and skip strategy 1).
+    if (modName && String(modName).trim()) {
+      tpl.refName = String(modName).replace(/^\s+|\s+$/g, '').slice(0, 500);
+    }
+    // v1.3.24: reference-row identity for the fill-time size-composition
+    // swap (strategy 2 needs the REFERENCE row's numeric cells to know
+    // which columns the template size was composed of). prop798 cards
+    // store nothing (fill re-resolves by size/key match, same as the inch
+    // lookup above); series_row/picked cards store key + row index (index
+    // replay is exact for the same stored series; key match, then
+    // size-value match, stay as fallbacks for old templates and
+    // re-harvested series).
+    if (anchorRow && (templateSource === 'series_row' || templateSource === 'picked')) {
+      tpl.anchorKey = String(anchorRow.key || '');
+      try {
+        if (modmValidSeries(seriesForAnchor)) {
+          for (var ai = 0; ai < seriesForAnchor.sizes.length; ai++) {
+            var anr = modmNormalizeRow(seriesForAnchor.sizes[ai]);
+            if (anr && modmCanonCode(anr.key || '') === modmCanonCode(anchorRow.key || '') &&
+                (!anchorRow.keyRaw || !anr.keyRaw || anr.keyRaw === anchorRow.keyRaw)) {
+              tpl.anchorIdx = ai;
+              break;
+            }
+          }
+        }
+      } catch (e) { /* anchorIdx stays unset — key/size fallbacks cover */ }
+    }
     // v1.3.20: copy-from-reference — harvest this (reference) card's
     // filled live fields now, while they are visible. [] when nothing
     // qualifies (fill then copies only NAME + description, honestly).
@@ -3841,49 +3937,817 @@
   }
 
   // v1.3.16: generic description builder. nr is a NORMALIZED row
-  // (modmNormalizeRow). (i) First-paragraph size swap stays: oldSize =
-  // templateSizeD, newSize = size-column value or key (dash-tolerant
-  // regex, verified — a no-op is failure). (ii) Vertical table: one table
+  // (modmNormalizeRow); series is the stored parent series (may be null —
+  // then strategy 2 is skipped). (i) First-paragraph size swap, three
+  // strategies in order (v1.3.25): 1) name-based — old spans from
+  // tpl.refName (reference NAME), new spans from the live target NAME
+  // (paired by number-count, target span verbatim); 2) v1.3.24
+  // size-composition inference from the reference row's numeric columns
+  // (same columns + same style); 3) v1.3.23 designation-code swap
+  // (oldSize = templateSizeD, newSize = size-column value or key;
+  // whitespace/dash-insensitive span match, normalized verify — a no-op
+  // is failure but the description is kept). (ii) Vertical table: one table
   // row per column (ALL columns, key column included) — template rows
   // whose key cell matches a column header (normalized) get the new value;
   // notation conversion applies to every non-key, non-size column (size
   // and key values stay verbatim); columns with no template row are
   // APPENDED as cloned rows (the reference table/row/cell attrs stay
   // intact); a bare «Размер» '-'/'—'/empty cell becomes newSize + ' мм'.
-  function modmBuildDesc(tpl, nr) {
+  // v1.3.23: replace every whole-token span in a tag-free text segment
+  // whose canon form equals oldCanon with newRaw. Tokens are maximal
+  // non-space runs; a span is 1..6 adjacent tokens (covers split codes
+  // like 'S12M-SCLCR 06'). Whole-token spans keep natural boundaries, so
+  // a longer code containing the anchor ('XS12M-SCLCR 06') never matches.
+  // Sentence punctuation at the span edges ('06.', '(S12M-SCLCR 06)')
+  // is trimmed for matching AND for splicing (the period/quote stays).
+  // '&nbsp;' entities count as spaces for matching only (splice uses the
+  // original indices, markup untouched). Returns { text, found, first }
+  // (first = first raw span swapped, for the было/стало note).
+  function modmSwapSizeSpan(text, oldCanon, newRaw) {
+    var out = { text: String(text), found: false, first: '' };
+    if (!oldCanon || !newRaw) { return out; }
+    // Edge punctuation trimmed for match + splice (interior kept).
+    var EDGE_PUNCT_RE = /^([.,;:!?()"'«»„“”'']*)([\s\S]*?)([.,;:!?()"'«»„“”'']*)$/;
+    function canonTok(t) {
+      var core = String(t).replace(/&nbsp;|&#160;/gi, ' ');
+      var m = EDGE_PUNCT_RE.exec(core);
+      if (m) { core = m[2]; }
+      return modmCanonCode(core);
+    }
+    function edgeTrim(t) {
+      var lead = 0;
+      var trail = 0;
+      var m = EDGE_PUNCT_RE.exec(String(t));
+      if (m) { lead = m[1].length; trail = m[3].length; }
+      return { lead: lead, trail: trail };
+    }
+    var parts = [];
+    var re = /\S+/g;
+    var m;
+    while ((m = re.exec(out.text)) !== null) {
+      parts.push({ tok: m[0], i: m.index });
+    }
+    if (!parts.length) { return out; }
+    var canonToks = [];
+    for (var t = 0; t < parts.length; t++) {
+      canonToks.push(canonTok(parts[t].tok));
+    }
+    var MAXW = 6;
+    var spans = [];
+    var i = 0;
+    while (i < parts.length) {
+      var hitLen = 0;
+      var maxL = Math.min(MAXW, parts.length - i);
+      for (var L = maxL; L >= 1; L--) {
+        var joined = '';
+        for (var k = 0; k < L; k++) { joined += canonToks[i + k]; }
+        if (joined === oldCanon) { hitLen = L; break; }
+      }
+      if (hitLen > 0) {
+        var firstTrim = edgeTrim(parts[i].tok);
+        var last = parts[i + hitLen - 1];
+        var lastTrim = edgeTrim(last.tok);
+        spans.push({ start: parts[i].i + firstTrim.lead,
+                     end: last.i + last.tok.length - lastTrim.trail });
+        i += hitLen;
+      } else {
+        i++;
+      }
+    }
+    if (!spans.length) { return out; }
+    var res = '';
+    var pos = 0;
+    for (var s = 0; s < spans.length; s++) {
+      res += out.text.slice(pos, spans[s].start);
+      if (!out.found) {
+        out.first = out.text.slice(spans[s].start, spans[s].end);
+      }
+      out.found = true;
+      res += newRaw;
+      pos = spans[s].end;
+    }
+    res += out.text.slice(pos);
+    out.text = res;
+    return out;
+  }
+
+  // v1.3.24: canonical form for size COMPOSITIONS ('10х125 мм',
+  // '10 x 125', '10×125мм' all -> '10x125'): lowercase, entities/nbsp to
+  // space, ALL whitespace + dash variants stripped, x-variants (latin
+  // x/X, × U+00D7, cyrillic х/Х) unified to 'x', one trailing 'мм'/'mm'
+  // unit stripped. Decimal commas/dots stay significant ('5,5' intact).
+  function modmCanonSizeComp(s) {
+    var t = String(s === null || s === undefined ? '' : s)
+      .replace(/&nbsp;|&#160;/gi, ' ');
+    t = t.toLowerCase().replace(/[\s\u00a0]+/g, '')
+      .replace(/[-\u2013\u2014\u2212]/g, '')
+      .replace(/[\u0445\u00d7]/g, 'x')
+      .replace(/(мм|mm\.?)$/, '');
+    return t;
+  }
+
+  // v1.3.24: numeric table cell test for composition columns — digits with
+  // an optional decimal comma/dot; surrounding spaces/nbsp tolerated,
+  // interior spaces stripped for the test ('1 250' counts). The VERBATIM
+  // text is kept for the rebuild (style comes from the template text).
+  function modmIsNumericCell(s) {
+    var t = String(s === null || s === undefined ? '' : s)
+      .replace(/&nbsp;|&#160;/gi, ' ').replace(/[\s\u00a0]+/g, '');
+    return /^\d+(?:[.,]\d+)?$/.test(t);
+  }
+
+  // v1.3.24: numeric columns of a normalized row in TABLE column order
+  // (cells insertion order = harvest header order), key column excluded
+  // (an article number is never part of a size). Empty cells skipped.
+  // Returns [{ header, raw }] with raw verbatim.
+  function modmNumericCols(nr) {
+    var cols = [];
+    var cells = (nr && nr.cells) || {};
+    for (var h in cells) {
+      if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
+      if (nr.keyHeader && h === nr.keyHeader) { continue; }
+      var v = String(cells[h] === null || cells[h] === undefined ? '' : cells[h]);
+      if (!v.trim()) { continue; }
+      if (modmIsNumericCell(v)) { cols.push({ header: h, raw: v }); }
+    }
+    return cols;
+  }
+
+  // v1.3.24: ordered candidate compositions over numeric columns —
+  // longest first (all 3-subsets, then all 2-subsets, column order kept
+  // inside each), singles last (tried only when no multi matched
+  // anywhere). Canon = numbers joined with 'x'. Duplicate canons keep
+  // the first (column-order) occurrence only.
+  function modmCompCandidates(numCols) {
+    var out = [];
+    var seen = {};
+    function canonFor(idxs) {
+      var parts = [];
+      for (var i = 0; i < idxs.length; i++) {
+        parts.push(String(numCols[idxs[i]].raw)
+          .replace(/&nbsp;|&#160;/gi, ' ').replace(/[\s\u00a0]+/g, '').toLowerCase());
+      }
+      return parts.join('x');
+    }
+    function push(idxs, single) {
+      var c = canonFor(idxs);
+      if (!c || seen[c]) { return; }
+      seen[c] = true;
+      out.push({ idx: idxs, canon: c, single: single });
+    }
+    var n = numCols.length;
+    var a, b, c;
+    if (n >= 3) {
+      for (a = 0; a < n - 2; a++) {
+        for (b = a + 1; b < n - 1; b++) {
+          for (c = b + 1; c < n; c++) { push([a, b, c], false); }
+        }
+      }
+    }
+    if (n >= 2) {
+      for (a = 0; a < n - 1; a++) {
+        for (b = a + 1; b < n; b++) { push([a, b], false); }
+      }
+    }
+    for (a = 0; a < n; a++) { push([a], true); }
+    return out;
+  }
+
+  // v1.3.24: parse a matched core span ('10х125 мм', '10 x 125', '10 мм',
+  // '10') into numbers + exact separator gaps + suffix. The middle group
+  // is optional so single numbers parse too. Returns null on an
+  // unexpected shape (then the candidate is match-without-build, never a
+  // blind splice). Separator set: latin x/X, cyrillic х/Х, × U+00D7.
+  function modmParseCompSpan(core) {
+    var m = /^(\d+(?:[.,]\d+)?)((?:\s*[xX\u0445\u0425\u00d7]\s*\d+(?:[.,]\d+)?)*)(\s*(?:\u043c\u043c|mm\.?)?)$/
+      .exec(String(core));
+    if (!m) { return null; }
+    var nums = [m[1]];
+    var seps = [];
+    var mid = m[2] || '';
+    if (mid) {
+      var re = /(\s*)([xX\u0445\u0425\u00d7])(\s*)(\d+(?:[.,]\d+)?)/g;
+      var sm;
+      var guard = 0;
+      while ((sm = re.exec(mid)) !== null && guard < 6) {
+        guard++;
+        seps.push({ pre: sm[1], ch: sm[2], post: sm[3] });
+        nums.push(sm[4]);
+      }
+      if (!seps.length || nums.length !== seps.length + 1) { return null; }
+    }
+    return { nums: nums, seps: seps, suffix: m[3] || '' };
+  }
+
+  // v1.3.24: rebuild the composition from the NEW row's same-column
+  // values, replaying the template span's exact separator characters,
+  // spacing and unit suffix. '' when the column count mismatches or a
+  // new value is missing/non-numeric (caller tries the next candidate).
+  function modmBuildCompNew(parsed, newVals) {
+    if (!parsed || !newVals || newVals.length !== parsed.nums.length) { return ''; }
+    for (var i = 0; i < newVals.length; i++) {
+      if (!String(newVals[i] || '').trim() || !modmIsNumericCell(newVals[i])) { return ''; }
+    }
+    var out = String(newVals[0]);
+    for (var s = 0; s < parsed.seps.length; s++) {
+      out += parsed.seps[s].pre + parsed.seps[s].ch + parsed.seps[s].post +
+        String(newVals[s + 1]);
+    }
+    out += parsed.suffix;
+    return out;
+  }
+
+  // v1.3.24: whole-token spans of a tag-free segment whose size-canon
+  // equals targetCanon. Same windowing contract as modmSwapSizeSpan
+  // (1..6 adjacent non-space tokens, edge punctuation trimmed for match +
+  // splice, &nbsp; as space for matching only). Returns
+  // [{ start, end, raw }] with core (punct-trimmed) bounds.
+  function modmFindSizeSpans(text, targetCanon) {
+    var out = [];
+    if (!targetCanon) { return out; }
+    var EDGE_PUNCT_RE = /^([.,;:!?()"'«»„“”'']*)([\s\S]*?)([.,;:!?()"'«»„“”'']*)$/;
+    function canonTok(t) {
+      var core = String(t).replace(/&nbsp;|&#160;/gi, ' ');
+      var m = EDGE_PUNCT_RE.exec(core);
+      if (m) { core = m[2]; }
+      return modmCanonSizeComp(core);
+    }
+    text = String(text);
+    var parts = [];
+    var re = /\S+/g;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      parts.push({ tok: m[0], i: m.index });
+    }
+    if (!parts.length) { return out; }
+    var canonToks = [];
+    for (var t = 0; t < parts.length; t++) {
+      canonToks.push(canonTok(parts[t].tok));
+    }
+    var MAXW = 6;
+    var i = 0;
+    while (i < parts.length) {
+      var hitLen = 0;
+      var maxL = Math.min(MAXW, parts.length - i);
+      for (var L = maxL; L >= 1; L--) {
+        var joined = '';
+        for (var k = 0; k < L; k++) { joined += canonToks[i + k]; }
+        if (joined === targetCanon) { hitLen = L; break; }
+      }
+      if (hitLen > 0) {
+        var fm = EDGE_PUNCT_RE.exec(parts[i].tok);
+        var lm = EDGE_PUNCT_RE.exec(parts[i + hitLen - 1].tok);
+        var lead = fm ? fm[1].length : 0;
+        var trail = lm ? lm[3].length : 0;
+        var st = parts[i].i + lead;
+        var en = parts[i + hitLen - 1].i +
+          parts[i + hitLen - 1].tok.length - trail;
+        out.push({ start: st, end: en, raw: text.slice(st, en) });
+        i += hitLen;
+      } else {
+        i++;
+      }
+    }
+    return out;
+  }
+
+  // v1.3.24: splice newRaw over spans (core bounds, markup untouched).
+  function modmSpliceSpans(text, spans, newRaw) {
+    var res = '';
+    var pos = 0;
+    for (var s = 0; s < spans.length; s++) {
+      res += text.slice(pos, spans[s].start);
+      res += newRaw;
+      pos = spans[s].end;
+    }
+    res += text.slice(pos);
+    return res;
+  }
+
+  // v1.3.24: the series row behind the TEMPLATE (reference) card. Prefer
+  // the anchor stored at remember time (anchorIdx + anchorKey — exact for
+  // the same stored series), then key match, then size-value match (the
+  // v1.3.17 anchor chain replayed: templateSizeD came from the size column
+  // or the key). Covers old templates without stored anchors. Returns a
+  // NORMALIZED row or null.
+  function modmResolveReferenceRow(series, tpl) {
+    if (!series || !series.sizes || !series.sizes.length || !tpl) { return null; }
+    var i, nr;
+    if (tpl.anchorIdx !== undefined && tpl.anchorIdx !== null) {
+      var idx = parseInt(tpl.anchorIdx, 10);
+      if (!isNaN(idx) && series.sizes[idx]) {
+        nr = modmNormalizeRow(series.sizes[idx]);
+        if (nr && (!tpl.anchorKey ||
+            modmCanonCode(nr.key || '') === modmCanonCode(tpl.anchorKey))) {
+          return nr;
+        }
+      }
+    }
+    if (tpl.anchorKey) {
+      var ak = modmCanonCode(tpl.anchorKey);
+      if (ak) {
+        for (i = 0; i < series.sizes.length; i++) {
+          nr = modmNormalizeRow(series.sizes[i]);
+          if (!nr) { continue; }
+          if ((nr.key && modmCanonCode(nr.key) === ak) ||
+              (nr.keyRaw && modmCanonCode(nr.keyRaw) === ak)) { return nr; }
+        }
+      }
+    }
+    var sizeD = modmNormSizeD(tpl.templateSizeD || '');
+    if (sizeD) {
+      for (i = 0; i < series.sizes.length; i++) {
+        nr = modmNormalizeRow(series.sizes[i]);
+        if (!nr) { continue; }
+        if (modmNormSizeD(modmRowSizeValue(nr).value || '') === sizeD) { return nr; }
+      }
+      // Key-fallback anchors (no size column): templateSizeD IS the key.
+      var kc = modmCanonCode(sizeD);
+      if (kc) {
+        for (i = 0; i < series.sizes.length; i++) {
+          nr = modmNormalizeRow(series.sizes[i]);
+          if (!nr) { continue; }
+          if ((nr.key && modmCanonCode(nr.key) === kc) ||
+              (nr.keyRaw && modmCanonCode(nr.keyRaw) === kc)) { return nr; }
+        }
+      }
+    }
+    return null;
+  }
+
+  // v1.3.24: strategy-2 driver — size-composition swap. refNr = reference
+  // (template) row, newNr = the row being filled. Scopes: firstP first,
+  // then the remaining <p>s in order (tables excluded — the per-column
+  // updater owns them; a bare desc without <p> is out of scope for both
+  // strategies). Phase 1: multi-column candidates longest-first; phase 2
+  // (singles) runs only when no multi matched ANYWHERE. Multi swaps every
+  // hit in the winning scope; singles prefer suffixed spans (all swapped)
+  // and cap bare spans at the first hit, single-digit bare never (damage
+  // control — a lone '8' occurs everywhere). A span whose parsed numbers
+  // do not re-join to the candidate canon is match-without-build, never a
+  // splice (kills cross-token false joins like '12 5' read as '125').
+  // Verify is canon-numeric (modmCanonSizeComp) on the swapped scope.
+  // Returns { swapped, matched, oldRaw, newRaw }: matched = a span was
+  // FOUND even when the new value could not be built (honest было).
+  function modmSwapSizeComp(holder, firstP, refNr, newNr) {
+    var res = { swapped: false, matched: false, oldRaw: '', newRaw: '' };
+    var numCols = modmNumericCols(refNr);
+    if (!numCols.length || !newNr) { return res; }
+    var cands = modmCompCandidates(numCols);
+    var multi = [];
+    var singles = [];
+    for (var ci = 0; ci < cands.length; ci++) {
+      if (cands[ci].single) { singles.push(cands[ci]); } else { multi.push(cands[ci]); }
+    }
+    var scopes = [];
+    if (firstP) { scopes.push(firstP); }
+    try {
+      var allP = holder.querySelectorAll('p');
+      for (var pi = 0; pi < allP.length; pi++) {
+        if (allP[pi] !== firstP) { scopes.push(allP[pi]); }
+      }
+    } catch (e) { /* scopes stays firstP-only */ }
+    if (!scopes.length) { return res; }
+    function newValsFor(cand) {
+      var vals = [];
+      var cells = (newNr && newNr.cells) || {};
+      for (var i = 0; i < cand.idx.length; i++) {
+        var h = numCols[cand.idx[i]].header;
+        vals.push(Object.prototype.hasOwnProperty.call(cells, h) ? String(cells[h]) : '');
+      }
+      return vals;
+    }
+    function canonNums(nums) {
+      var parts = [];
+      for (var i = 0; i < nums.length; i++) {
+        parts.push(String(nums[i]).replace(/[\s\u00a0]+/g, '').toLowerCase());
+      }
+      return parts.join('x');
+    }
+    // null = no hit in this scope; { built, oldRaw } otherwise (built may
+    // be '' on match-without-build). Splices on build and writes back.
+    function attempt(scopeEl, cand) {
+      var segs = String(scopeEl.innerHTML).split(/(<[^<>]*>)/g);
+      var hits = [];
+      for (var sg = 0; sg < segs.length; sg++) {
+        if (sg % 2 === 1) { continue; } // tags pass through untouched
+        if (segs[sg].indexOf('<') !== -1) { continue; } // malformed
+        var spans = modmFindSizeSpans(segs[sg], cand.canon);
+        for (var s = 0; s < spans.length; s++) { hits.push({ sg: sg, span: spans[s] }); }
+      }
+      if (!hits.length) { return null; }
+      var ordered = hits;
+      if (cand.single) {
+        var suf = [];
+        var bare = [];
+        for (var h = 0; h < hits.length; h++) {
+          var p0 = modmParseCompSpan(hits[h].span.raw);
+          if (p0 && p0.suffix) { suf.push(hits[h]); } else { bare.push(hits[h]); }
+        }
+        if (suf.length) { ordered = suf; }
+        else {
+          if (cand.canon.length < 2) {
+            return { built: '', oldRaw: hits[0].span.raw };
+          }
+          ordered = bare.slice(0, 1);
+        }
+      }
+      var firstParsed = modmParseCompSpan(ordered[0].span.raw);
+      if (!firstParsed || firstParsed.nums.length !== cand.idx.length ||
+          canonNums(firstParsed.nums) !== cand.canon) {
+        return { built: '', oldRaw: ordered[0].span.raw };
+      }
+      var built = modmBuildCompNew(firstParsed, newValsFor(cand));
+      if (!built) { return { built: '', oldRaw: ordered[0].span.raw }; }
+      var bySeg = {};
+      for (var q = 0; q < ordered.length; q++) {
+        var key = String(ordered[q].sg);
+        if (!bySeg[key]) { bySeg[key] = []; }
+        bySeg[key].push(ordered[q].span);
+      }
+      for (var sgk in bySeg) {
+        if (!Object.prototype.hasOwnProperty.call(bySeg, sgk)) { continue; }
+        segs[Number(sgk)] = modmSpliceSpans(segs[Number(sgk)], bySeg[sgk], built);
+      }
+      try { scopeEl.innerHTML = segs.join(''); }
+      catch (e) { return { built: built, oldRaw: ordered[0].span.raw }; }
+      return { built: built, oldRaw: ordered[0].span.raw, scope: scopeEl };
+    }
+    function noteMatch(r) {
+      res.matched = true;
+      if (r && r.oldRaw && !res.oldRaw) { res.oldRaw = r.oldRaw; }
+      if (r && r.built && !res.newRaw) { res.newRaw = r.built; }
+    }
+    function verify(scopeEl, built) {
+      var txt = '';
+      try { txt = scopeEl.textContent || ''; }
+      catch (e) { txt = ''; }
+      return !!(txt && built &&
+        modmCanonSizeComp(txt).indexOf(modmCanonSizeComp(built)) !== -1);
+    }
+    var si, k, r;
+    // First buildable match wins (candidates are longest-first, scopes
+    // firstP-first); a spliced scope is never re-scanned by a later
+    // candidate. Match-without-build (or a splice the setter refused)
+    // keeps looking — a shorter candidate may still build.
+    for (si = 0; si < scopes.length; si++) {
+      for (k = 0; k < multi.length; k++) {
+        r = attempt(scopes[si], multi[k]);
+        if (!r) { continue; }
+        noteMatch(r);
+        if (r.built && r.scope) {
+          if (verify(r.scope, r.built)) { res.swapped = true; }
+          return res;
+        }
+      }
+    }
+    if (res.matched) { return res; } // singles only when no multi matched
+    for (si = 0; si < scopes.length; si++) {
+      for (k = 0; k < singles.length; k++) {
+        r = attempt(scopes[si], singles[k]);
+        if (!r) { continue; }
+        noteMatch(r);
+        if (r.built && r.scope) {
+          if (verify(r.scope, r.built)) { res.swapped = true; }
+          return res;
+        }
+      }
+    }
+    return res;
+  }
+
+  // v1.3.24: fallback «новое значение» for the fail note when nothing
+  // matched: ALL numeric columns of the NEW row (max 3, table order)
+  // joined with cyrillic х + ' мм'. Hint-only, never applied. '' when the
+  // new row has no numeric column at all (caller falls back to the code).
+  function modmFallbackCompNew(newNr) {
+    var numCols = modmNumericCols(newNr);
+    if (!numCols.length) { return ''; }
+    var vals = [];
+    for (var i = 0; i < numCols.length && i < 3; i++) {
+      vals.push(String(numCols[i].raw));
+    }
+    return vals.join('х') + ' мм';
+  }
+
+  // v1.3.25: size spans in a plain NAME string, in order of appearance.
+  // Whole-token scan: the name is split on whitespace, windows of 1..4
+  // adjacent tokens (joined with ' ') must FULLY match the size shape —
+  // 1..3 whole numbers joined by x-variants (latin x/X, × U+00D7,
+  // cyrillic х/Х, any case, optional spaces around), optional trailing
+  // мм/mm. Longest window wins at each start (so '10х125 мм' beats
+  // '10х125'); sentence punctuation at the window edges is trimmed for
+  // the test only (the raw span stays verbatim). Returns
+  // [{ raw, canon, count, single }] where canon reuses the v1.3.24 size
+  // canon (modmCanonSizeComp) and count is the number of numeric
+  // components. single = bare number+unit with no x-join (kept only as a
+  // last resort — see modmSwapNameSize: a lone number in a name is too
+  // ambiguous, so singles run only when NO x-form exists in EITHER name,
+  // must carry мм/mm, and swap only into suffixed desc spans;
+  // single-digit never).
+  function modmExtractNameSizes(name) {
+    var out = [];
+    var src = String(name === null || name === undefined ? '' : name);
+    if (!src.trim()) { return out; }
+    var XNUM = '\\d+(?:[.,]\\d+)?';
+    var XSEP = '\\s*[xX\\u0445\\u0425\\u00d7]\\s*';
+    var XRE = new RegExp('^' + XNUM + '(?:' + XSEP + XNUM + '){1,2}' +
+      '(?:\\s*(?:\\u043c\\u043c|mm\\.?))?$', 'i');
+    var SRE = new RegExp('^' + XNUM +
+      '\\s*(?:\\u043c\\u043c|mm\\.?)' + '$', 'i');
+    var EDGE_TRIM_RE = /^[.,;:!?()"'«»„“”'']+|[.,;:!?()"'«»„“”'']+$/g;
+    var toks = [];
+    var re = /\S+/g;
+    var m;
+    while ((m = re.exec(src)) !== null) {
+      toks.push({ tok: m[0], i: m.index });
+    }
+    var i = 0;
+    while (i < toks.length) {
+      var hit = null;
+      var maxL = Math.min(4, toks.length - i);
+      var L, k, joined, test;
+      for (L = maxL; L >= 1 && !hit; L--) {
+        joined = '';
+        for (k = 0; k < L; k++) { joined += (k ? ' ' : '') + toks[i + k].tok; }
+        test = joined.replace(EDGE_TRIM_RE, '');
+        if (XRE.test(test)) {
+          var seps = test.match(/[xX\u0445\u0425\u00d7]/g) || [];
+          hit = { raw: src.slice(toks[i].i,
+                   toks[i + L - 1].i + toks[i + L - 1].tok.length),
+                  canon: modmCanonSizeComp(test),
+                  count: seps.length + 1, single: false, len: L };
+        }
+      }
+      if (!hit) {
+        var maxS = Math.min(2, toks.length - i);
+        for (L = maxS; L >= 1 && !hit; L--) {
+          joined = '';
+          for (k = 0; k < L; k++) { joined += (k ? ' ' : '') + toks[i + k].tok; }
+          test = joined.replace(EDGE_TRIM_RE, '');
+          if (SRE.test(test)) {
+            hit = { raw: src.slice(toks[i].i,
+                     toks[i + L - 1].i + toks[i + L - 1].tok.length),
+                    canon: modmCanonSizeComp(test),
+                    count: 1, single: true, len: L };
+          }
+        }
+      }
+      if (hit) { out.push(hit); i += hit.len; } else { i++; }
+    }
+    return out;
+  }
+
+  // v1.3.25: pair reference↔target name spans by composition shape (same
+  // number-count, singles only with singles) in order of appearance.
+  // Returns [{ ref, tgt }] ref-ordered; the replacement is always the
+  // paired TARGET span verbatim (her exact name formatting).
+  function modmPairNameSpans(refSpans, tgtSpans) {
+    var pairs = [];
+    var used = [];
+    var r, t;
+    for (r = 0; r < refSpans.length; r++) {
+      for (t = 0; t < tgtSpans.length; t++) {
+        if (used.indexOf(t) !== -1) { continue; }
+        if (!!tgtSpans[t].single !== !!refSpans[r].single) { continue; }
+        if (tgtSpans[t].count !== refSpans[r].count) { continue; }
+        used.push(t);
+        pairs.push({ ref: refSpans[r], tgt: tgtSpans[t] });
+        break;
+      }
+    }
+    return pairs;
+  }
+
+  // v1.3.25: name-based size swap driver. Pairs run in reference order;
+  // scopes are firstP first, then the remaining <p>s (tables excluded —
+  // the per-column updater owns them; a bare desc without <p> is out of
+  // scope, same as strategy 2). Each pair reuses the v1.3.24 tag-aware
+  // token windowing (modmFindSizeSpans) and canon verify; the splice
+  // writes the TARGET span verbatim. Single-number pairs (the ambiguous
+  // fallback) swap only into SUFFIXED desc spans (мм/mm present),
+  // single-digit never. A span whose parsed numbers do not re-join to the
+  // candidate canon is match-without-build, never a splice. Returns
+  // { swapped, matched, oldRaw, newRaw }.
+  function modmSwapNameSize(holder, firstP, pairs) {
+    var res = { swapped: false, matched: false, oldRaw: '', newRaw: '' };
+    if (!holder || !firstP || !pairs || !pairs.length) { return res; }
+    var scopes = [firstP];
+    try {
+      var allP = holder.querySelectorAll('p');
+      for (var pi = 0; pi < allP.length; pi++) {
+        if (allP[pi] !== firstP) { scopes.push(allP[pi]); }
+      }
+    } catch (e) { /* scopes stays firstP-only */ }
+    function canonNums(nums) {
+      var parts = [];
+      for (var i = 0; i < nums.length; i++) {
+        parts.push(String(nums[i]).replace(/[\s\u00a0]+/g, '').toLowerCase());
+      }
+      return parts.join('x');
+    }
+    for (var q = 0; q < pairs.length; q++) {
+      var ref = pairs[q].ref;
+      var tgtRaw = String(pairs[q].tgt.raw || '');
+      if (!ref.canon || !tgtRaw) { continue; }
+      for (var si = 0; si < scopes.length; si++) {
+        var segs = String(scopes[si].innerHTML).split(/(<[^<>]*>)/g);
+        var hits = [];
+        for (var sg = 0; sg < segs.length; sg++) {
+          if (sg % 2 === 1) { continue; } // tags pass through untouched
+          if (segs[sg].indexOf('<') !== -1) { continue; } // malformed
+          var spans = modmFindSizeSpans(segs[sg], ref.canon);
+          for (var s = 0; s < spans.length; s++) {
+            hits.push({ sg: sg, span: spans[s] });
+          }
+        }
+        if (!hits.length) { continue; }
+        var ordered = hits;
+        if (ref.single) {
+          var suf = [];
+          for (var h = 0; h < hits.length; h++) {
+            var ph = modmParseCompSpan(hits[h].span.raw);
+            if (ph && ph.suffix) { suf.push(hits[h]); }
+          }
+          if (!suf.length) { continue; } // bare numbers in text: too ambiguous
+          if (ref.canon.length < 2) {
+            res.matched = true; // single-digit: seen, never swapped
+            if (!res.oldRaw) { res.oldRaw = hits[0].span.raw; }
+            continue;
+          }
+          ordered = suf;
+        }
+        var parsed = modmParseCompSpan(ordered[0].span.raw);
+        if (!parsed || parsed.nums.length !== ref.count ||
+            canonNums(parsed.nums) !== ref.canon) {
+          res.matched = true;
+          if (!res.oldRaw) { res.oldRaw = ordered[0].span.raw; }
+          continue;
+        }
+        var bySeg = {};
+        for (var b = 0; b < ordered.length; b++) {
+          var key = String(ordered[b].sg);
+          if (!bySeg[key]) { bySeg[key] = []; }
+          bySeg[key].push(ordered[b].span);
+        }
+        for (var sgk in bySeg) {
+          if (!Object.prototype.hasOwnProperty.call(bySeg, sgk)) { continue; }
+          segs[Number(sgk)] = modmSpliceSpans(segs[Number(sgk)], bySeg[sgk], tgtRaw);
+        }
+        try { scopes[si].innerHTML = segs.join(''); }
+        catch (e2) {
+          res.matched = true;
+          if (!res.oldRaw) { res.oldRaw = ordered[0].span.raw; }
+          if (!res.newRaw) { res.newRaw = tgtRaw; }
+          continue;
+        }
+        var txt = '';
+        try { txt = scopes[si].textContent || ''; } catch (e3) { txt = ''; }
+        res.matched = true;
+        if (!res.oldRaw) { res.oldRaw = ordered[0].span.raw; }
+        if (!res.newRaw) { res.newRaw = tgtRaw; }
+        if (txt && tgtRaw &&
+            modmCanonSizeComp(txt).indexOf(modmCanonSizeComp(tgtRaw)) !== -1) {
+          res.swapped = true;
+          return res;
+        }
+        // Spliced but verify failed — keep looking with the next pair/scope.
+      }
+    }
+    return res;
+  }
+
+  function modmBuildDesc(tpl, nr, series) {
     var holder = null;
     try {
       holder = document.createElement('div');
       holder.innerHTML = tpl.descTemplate;
     } catch (e) {
-      return { html: null, sizeSwapped: false };
+      return { html: null, sizeSwapped: false, sizeOldRaw: '', sizeNewRaw: '',
+               sizeMatched: false, sizeStrategy: null };
     }
     var sizeInfo = modmRowSizeValue(nr);
     var oldSize = modmNormSizeD(tpl.templateSizeD || '');
     var newSize = modmNormSizeD(sizeInfo.value || '');
-    // (i) First-sentence size: replace inside the first paragraph only.
-    // v1.3.7: dash-tolerant — normalized oldSize ('25-32') also matches
-    // '25 - 32' / en-em-dash variants in the stored description (covers
-    // pre-1.3.7 templates whose PROP[798] carried spaces).
+    // v1.3.23: raw (owner-spaced) form of the new size — a size-column
+    // cell is stored verbatim, so it already carries the table spacing;
+    // the key fallback prefers keyRaw (raw cell text) over the stripped
+    // key. The template anchor is stored NORMALIZED, so the raw old text
+    // is whatever the matcher finds in the first <p> (first hit).
+    var newRaw = sizeInfo.from ? String(sizeInfo.value || '')
+      : modmRowKeyDisplay(nr);
+    if (!newRaw) { newRaw = newSize; }
+    var oldRawFound = '';
     var firstP = holder.querySelector('p');
-    if (firstP && oldSize && newSize) {
+    var sizeSwapped = false;
+    var sizeStrategy = null;
+    var compOld = '';
+    var compNew = '';
+    var compMatched = false;
+    var nameOld = '';
+    var nameNew = '';
+    var nameMatched = false;
+    var nameTgtHint = '';
+    // v1.3.25 strategy 1 (name-based size swap, runs FIRST): the old size
+    // comes from tpl.refName (the reference card's NAME at remember
+    // time), the new size from the TARGET card's live NAME input (the
+    // fill runs on the target page — plain input read, no editor
+    // involved). Old templates carry no refName and skip straight to
+    // strategy 2. An empty/unresolvable target NAME falls through the
+    // same way.
+    try {
+      var refSpans25 = modmExtractNameSizes(tpl ? tpl.refName : '');
+      var tgtName25 = '';
+      try { tgtName25 = modmCurrentName(); } catch (e0) { tgtName25 = ''; }
+      var tgtSpans25 = modmExtractNameSizes(tgtName25);
+      for (var t25 = 0; t25 < tgtSpans25.length && !nameTgtHint; t25++) {
+        if (!tgtSpans25[t25].single) {
+          nameTgtHint = String(tgtSpans25[t25].raw || '');
+        }
+      }
+      if (!nameTgtHint && tgtSpans25.length) {
+        nameTgtHint = String(tgtSpans25[0].raw || '');
+      }
+      var pairs25 = modmPairNameSpans(refSpans25, tgtSpans25);
+      if (pairs25.length && firstP) {
+        var nsw = modmSwapNameSize(holder, firstP, pairs25);
+        if (nsw) {
+          nameMatched = !!nsw.matched;
+          if (nsw.oldRaw) { nameOld = nsw.oldRaw; }
+          if (nsw.newRaw) { nameNew = nsw.newRaw; }
+          if (nsw.swapped) {
+            sizeSwapped = true;
+            sizeStrategy = 'name';
+            if (nsw.oldRaw && !oldRawFound) { oldRawFound = nsw.oldRaw; }
+          }
+        }
+      }
+    } catch (e) { /* strategy 1 stays failed -> fall through below */ }
+    // v1.3.24 strategy 2 (size-composition swap): runs when strategy 1
+    // swapped nothing. The template may carry a SIZE composed of table
+    // columns ('10х125 мм') instead of the designation code — the
+    // reference row's numeric cells say which columns, the text says the
+    // style; the new row's same columns are spliced in that style.
+    if (!sizeSwapped) {
       try {
-        var oldRe = modmSizeFlexRe(oldSize);
-        var ph = firstP.innerHTML.replace(oldRe, newSize);
-        try { firstP.innerHTML = ph; } catch (e) {}
+        var refNr = modmResolveReferenceRow(series || null, tpl);
+        if (refNr) {
+          var comp = modmSwapSizeComp(holder, firstP, refNr, nr);
+          if (comp) {
+            compMatched = !!comp.matched;
+            if (comp.oldRaw) { compOld = comp.oldRaw; }
+            if (comp.newRaw) { compNew = comp.newRaw; }
+            if (comp.swapped) {
+              sizeSwapped = true;
+              sizeStrategy = 'comp';
+              if (comp.oldRaw && !oldRawFound) { oldRawFound = comp.oldRaw; }
+            }
+          }
+        }
+      } catch (e) { /* strategy 2 stays failed -> honest manual below */ }
+    }
+    // v1.3.23 strategy 3 (designation-code swap, legacy FRSR templates
+    // whose desc carries the code): runs LAST, inside the first paragraph
+    // only. Whitespace/dash-insensitive match — the anchor is stored
+    // normalized ('S12M-SCLCR06') while the template <p> may carry the raw
+    // spaced form ('S12M-SCLCR 06'). Compare by modmCanonCode (all
+    // whitespace + dashes stripped, case-insensitive): scan the first
+    // <p>'s text segments (tags skipped) and swap every span whose canon
+    // form equals the anchor's. Replaces the v1.3.7 dash-tolerant regex,
+    // which could not cross the internal space.
+    if (!sizeSwapped && firstP && oldSize && newSize && newRaw) {
+      try {
+        var oldCanon = modmCanonCode(oldSize);
+        if (oldCanon) {
+          var segs = String(firstP.innerHTML).split(/(<[^<>]*>)/g);
+          for (var sg = 0; sg < segs.length; sg++) {
+            if (sg % 2 === 1) { continue; } // tags pass through untouched
+            if (segs[sg].indexOf('<') !== -1) { continue; } // malformed
+            var swapped = modmSwapSizeSpan(segs[sg], oldCanon, newRaw);
+            if (swapped.found && !oldRawFound) { oldRawFound = swapped.first; }
+            segs[sg] = swapped.text;
+          }
+          try { firstP.innerHTML = segs.join(''); } catch (e) {}
+        }
       } catch (e) {
-        var ph2 = firstP.innerHTML.split(String(tpl.templateSizeD || '')).join(newSize);
-        try { firstP.innerHTML = ph2; } catch (e2) {}
+        /* swap stays failed -> honest manual below, description kept */
       }
     }
-    // F5: verify the replacement actually happened. v1.3.3 (R3c): a no-op
-    // is failure — the resulting first <p> must contain the NEW size; if it
-    // holds only the template's old size, the row goes needs_manual. The
-    // search is NOT widened to the rest of the document.
-    var sizeSwapped = false;
+    // F5: verify the replacement actually happened. v1.3.23: normalized
+    // verify — the written form keeps the table spacing ('S16Q-SCLCR 09'),
+    // so canon-compare instead of the literal normalized key (a spaced new
+    // size false-failed here). A no-op is still failure when the new size
+    // is genuinely absent; the description itself is NOT dropped (the row
+    // below carries it with an amber было/стало note).
     try {
-      if (firstP && newSize && firstP.innerHTML.indexOf(newSize) !== -1) {
-        sizeSwapped = true;
+      if (!sizeSwapped && firstP && newRaw) {
+        var pText = '';
+        try { pText = firstP.textContent || ''; }
+        catch (e) { pText = firstP.innerHTML || ''; }
+        if (pText && modmCanonCode(pText).indexOf(modmCanonCode(newRaw)) !== -1) {
+          sizeSwapped = true;
+          sizeStrategy = 'code';
+        }
       }
     } catch (e) { /* sizeSwapped stays false -> honest manual */ }
     // (ii) Vertical table, generic: match key cells, set value cells.
@@ -3957,7 +4821,41 @@
     if (cleanHtml !== rawHtml) {
       cleanHtml = cleanHtml.replace(/<li\s+>/gi, '<li>');
     }
-    return { html: cleanHtml, sizeSwapped: sizeSwapped };
+    // v1.3.24 стало hint for the fail note below: a matched composition
+    // reports its built replacement; with no match anywhere the note says
+    // what to write in — the composed new size for table-anchored
+    // templates (series_row/picked: the owner writes sizes, not codes),
+    // the legacy code/size for prop798-anchored and pre-1.3.17 templates
+    // without a source key (v1.3.23 behavior — those anchors always came
+    // from PROP[798]); the code is the last resort when the new row has
+    // no numeric column at all.
+    // v1.3.25 стало hint for the fail note below: a matched name swap
+    // reports the paired target span; then a matched composition reports
+    // its built replacement; with no match anywhere the note says what to
+    // write in — the composed new size for table-anchored templates
+    // (series_row/picked: the owner writes sizes, not codes), the legacy
+    // code/size for prop798-anchored and pre-1.3.17 templates without a
+    // source key (v1.3.23 behavior — those anchors always came from
+    // PROP[798]); the code is the last resort when the new row has no
+    // numeric column at all.
+    var hintNew = newRaw;
+    try {
+      var fbComp = modmFallbackCompNew(nr);
+      var srcIsTable = !!tpl && (tpl.templateSizeD_source === 'series_row' ||
+        tpl.templateSizeD_source === 'picked');
+      if (nameMatched) {
+        hintNew = nameNew || nameTgtHint || fbComp || newRaw;
+      } else if (compMatched) {
+        hintNew = compNew || fbComp || newRaw;
+      } else if (srcIsTable) {
+        hintNew = fbComp || newRaw;
+      }
+    } catch (e) { /* hintNew stays the code form */ }
+    return { html: cleanHtml, sizeSwapped: sizeSwapped,
+             sizeOldRaw: oldRawFound || nameOld || compOld || oldSize,
+             sizeNewRaw: hintNew,
+             sizeMatched: !!oldRawFound || nameMatched || compMatched,
+             sizeStrategy: sizeStrategy, nameHint: nameTgtHint };
   }
 
   function modmRenderSeriesChooser(list) {
@@ -4312,7 +5210,7 @@
       { key: '', cells: {}, keyLike: false, keyRaw: null, keyHeader: '' };
     var sizeInfo = modmRowSizeValue(nr);
     var sizeRaw = String(sizeInfo.value || '');
-    var built = modmBuildDesc(st.tpl, nr);
+    var built = modmBuildDesc(st.tpl, nr, st.series);
     var newDesc = built && built.html ? built.html : null;
     var sizeSwapFailed = !built || !built.sizeSwapped;
     // v1.3.8: fill-time sizeD normalization — pre-1.3.7 series records
@@ -4341,7 +5239,15 @@
     // column tokens like {Обозначение по каталогу} count.
     var hasNameTpl = (typeof nameTpl === 'string') &&
       (nameTpl.indexOf('{SIZE}') !== -1 || /\{[^{}]+\}/.test(nameTpl));
-    if (hasNameTpl) {
+    // v1.3.25: the owner writes mod NAMES herself — a non-empty live NAME
+    // is never touched: no NAME row at all (rows.nameFilledSkipped feeds
+    // the «имя уже заполнено» summary line in modmRenderRows). Empty →
+    // the template-name row as before.
+    var liveNameNow = '';
+    try { liveNameNow = modmCurrentName(); } catch (eName) { liveNameNow = ''; }
+    if (String(liveNameNow || '').trim() !== '') {
+      rows.nameFilledSkipped = true;
+    } else if (hasNameTpl) {
       // v1.3.16: {SIZE} = size-column value (or key fallback); {INCH} =
       // legacy inch column; any other {Header} resolves against the row's
       // own columns. Unresolvable tokens stay literal + flag attention.
@@ -4408,24 +5314,48 @@
     } else {
       rows.nameMissing = true;
     }
-    // DETAIL_TEXT via the BXHtmlEditor path.
+    // DETAIL_TEXT via the desc writer (editor path first, field fallback).
     var curDescLen = 0;
     try {
       var curTa = modmDetailTextarea();
-      curDescLen = curTa && curTa.value ? curTa.value.length : 0;
+      // v1.3.23: editor-aware read — in visual mode the textarea is
+      // hidden/stale, the live content sits in the BXHtmlEditor instance.
+      curDescLen = curTa
+        ? String(snapshotTextareaValue(curTa, 'DETAIL_TEXT') || '').length : 0;
     } catch (e) {}
-    // F5: an unverified first-paragraph size swap is honest needs_manual.
+    // v1.3.23: an unverified first-paragraph size swap no longer drops the
+    // description — the built HTML (per-column table update already works)
+    // stays in the preview with an amber note. The row stays
+    // UNCHECKED (existing unchecked-for-manual convention): the value is
+    // visible in the preview, the owner checks it herself after fixing the
+    // size by eye. v1.3.24: the note names the found span when one matched
+    // («размер в описании замените вручную: было …, стало …»), otherwise
+    // it says plainly what to write in («впишите размер <…> …»).
     var descNeedsManual = !newDesc || sizeSwapFailed;
+    var swapOld = built && built.sizeOldRaw ? String(built.sizeOldRaw) : '';
+    var swapNew = built && built.sizeNewRaw ? String(built.sizeNewRaw) : '';
+    var swapFound = !!(built && built.sizeMatched);
+    // v1.3.25: total fail prefers the name-based hint — she already wrote
+    // the size into this mod's NAME, so the note points there.
+    var swapNameHint = built && built.nameHint ? String(built.nameHint) : '';
+    var swapNote = !newDesc ? 'не удалось построить описание'
+      : sizeSwapFailed
+        ? (swapFound
+            ? 'размер в описании замените вручную: было ' +
+              (swapOld || '—') + ', стало ' + (swapNew || '—')
+            : (swapNameHint
+                ? 'впишите размер ' + swapNameHint + ' из названия этой модификации в описании вручную'
+                : (swapNew
+                    ? 'впишите размер ' + swapNew + ' в описании вручную'
+                    : 'размер в описании замените вручную: было —, стало —')))
+        : 'описание по шаблону, размер ' + sizeRaw + ' ' + sizeNote;
     rows.push({
       sizeSwapFailed: sizeSwapFailed,
       missingEl: !newDesc,
       item: { field_id: 'DETAIL_TEXT', label: 'Описание (DETAIL_TEXT)',
               value: newDesc || '', confidence: newDesc && !sizeSwapFailed ? 1 : 0,
               needs_manual_review: descNeedsManual,
-              note: !newDesc ? 'не удалось построить описание'
-                : sizeSwapFailed
-                  ? 'не удалось заменить размер в первом предложении — проверьте вручную'
-                  : 'описание по шаблону, размер ' + sizeRaw + ' ' + sizeNote },
+              note: swapNote },
       snapField: { field_id: 'DETAIL_TEXT', label: 'Описание (DETAIL_TEXT)',
                    type: 'textarea',
                    value: curDescLen ? '(заполнено, ' + curDescLen + ' симв.)' : '' }
@@ -4458,6 +5388,8 @@
     // row was built (see modmBuildRows); say so honestly instead.
     var NAME_MISSING_NOTE = 'название: в шаблоне нет настроенного названия — ' +
       'перезапишите „Запомнить шаблон“.';
+    // v1.3.25: NAME already filled — not an error, just an honest line.
+    var NAME_FILLED_NOTE = 'имя уже заполнено — название не переписывается.';
     // v1.3.20 guard: pre-1.3.20 templates carry no tpl.filled — no
     // copied-from-reference rows were built; say so honestly instead.
     var TPL_NOFILLED_NOTE = 'в шаблоне нет запомненных полей образца — ' +
@@ -4502,6 +5434,10 @@
         '<span class="bcf5-badge bcf5-review">ручная проверка</span> ' +
         '<span class="bcf5-note">' + escHtml(NAME_MISSING_NOTE) + '</span></div>';
     }
+    if (rows.nameFilledSkipped) {
+      html += '<div class="bcf5-row">' +
+        '<span class="bcf5-note">' + escHtml(NAME_FILLED_NOTE) + '</span></div>';
+    }
     if (rows.tplFilledMissing) {
       html += '<div class="bcf5-row needs-manual">' +
         '<span class="bcf5-badge bcf5-review">ручная проверка</span> ' +
@@ -4535,6 +5471,9 @@
     if (rows.nameMissing) {
       statusText += ' ' + NAME_MISSING_NOTE;
     }
+    if (rows.nameFilledSkipped) {
+      statusText += ' ' + NAME_FILLED_NOTE;
+    }
     if (rows.tplFilledMissing) {
       statusText += ' ' + TPL_NOFILLED_NOTE;
     }
@@ -4546,16 +5485,90 @@
       ' (keyLike ' + (!!statNr.keyLike) + ')');
   }
 
+  // v1.3.23: DETAIL_TEXT writer with a text-mode fallback. The shared
+  // applyRichText already covers source mode (editor not owning the field
+  // -> native textarea write), but a broken/never-inited editor in VISUAL
+  // mode used to end in needs_manual without ever trying the field
+  // itself. First attempt rides the existing editor-aware path; only when
+  // it does NOT report ok do we write the built HTML straight into the
+  // DETAIL_TEXT textarea (native setter + input/change, bubbles) and
+  // verify by reading it back editor-aware. Only BOTH paths failing
+  // reports fail/manual. The DETAIL_TEXT_TYPE radio is never touched
+  // (content type stays whatever the card has).
+  function modmApplyDescTextarea(html, done) {
+    var ta = null;
+    try { ta = modmDetailTextarea(); } catch (e) {}
+    if (!ta) {
+      done({ status: 'fail',
+             message: 'поле DETAIL_TEXT не найдено в форме — заполните вручную' });
+      return;
+    }
+    var res = null;
+    try { res = applyTextControl(ta, html); }
+    catch (e) {
+      res = { status: 'fail', message: 'запись не удалась (' + e + ')' };
+    }
+    if (!res || res.status !== 'ok') {
+      done({ status: 'needs_manual',
+             message: 'поле не приняло значение — заполните вручную' });
+      return;
+    }
+    // Editor-aware verify: in visual mode the live content may sit in the
+    // BXHtmlEditor instance, in source mode in the textarea itself.
+    var back = '';
+    try { back = snapshotTextareaValue(ta, 'DETAIL_TEXT') || ''; }
+    catch (e2) {}
+    var chunk = '';
+    try { chunk = stripTags(html).slice(0, 60); } catch (e3) {}
+    if (back && chunk && stripTags(back).indexOf(chunk.slice(0, 40)) !== -1) {
+      done({ status: 'ok',
+             message: 'применено ✓ (напрямую в поле, проверено чтением)' });
+      return;
+    }
+    done({ status: 'needs_manual',
+           message: 'записано в поле, но чтение не подтвердило — проверьте вручную' });
+  }
+
+  function modmApplyDesc(row, done) {
+    var html = String(row.item && row.item.value || '');
+    if (!html.trim()) {
+      done({ status: 'fail', message: 'пустое значение' });
+      return;
+    }
+    var owned = false;
+    try { owned = isEditorOwned('DETAIL_TEXT'); } catch (e) {}
+    if (!owned) {
+      // Source mode (or no editor at all): straight to the field.
+      modmApplyDescTextarea(html, done);
+      return;
+    }
+    applyRichText('DETAIL_TEXT', html, function (res) {
+      if (res && res.status === 'ok') { done(res); return; }
+      // Visual mode but the editor would not take it - last resort is the
+      // field itself; the save may still prefer the editor content, so a
+      // verified direct write reports needs_manual, not ok.
+      modmApplyDescTextarea(html, function (res2) {
+        if (res2 && res2.status === 'ok') {
+          done({ status: 'needs_manual',
+                 message: 'редактор недоступен, записано напрямую в поле — проверьте визуально перед сохранением' });
+          return;
+        }
+        done(res2 || res);
+      });
+    });
+  }
+
   function modmApplyOneField(row, done) {
     if (row.missingEl) {
       done({ status: 'manual',
              message: 'строка не найдена в форме — заполните вручную' });
       return;
     }
-    // F5: even a checked box cannot override an unverified size swap.
-    if (row.sizeSwapFailed && row.item && row.item.field_id === 'DETAIL_TEXT') {
-      done({ status: 'needs_manual',
-             message: 'не удалось заменить размер в первом предложении — проверьте вручную' });
+    // v1.3.23: no size-swap block here anymore — a swap-failed description
+    // is still built (amber было/стало note, unchecked by default); when the owner
+    // checks it, it applies through the desc writer below.
+    if (row.item && row.item.field_id === 'DETAIL_TEXT') {
+      modmApplyDesc(row, done);
       return;
     }
     // Shared writers (text / checkbox / rich-text) with their read-back
