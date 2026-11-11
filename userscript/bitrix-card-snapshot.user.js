@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.25
+// @version      1.3.26
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,20 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.26 changelog (mod-master description: table in-place only, no
+// appends): the v1.3.16 generic-table rework appended parent columns with
+// no template-table row as styled clones — on series whose template
+// headers don't cover every parent column this glued extra rows onto the
+// template table instead of just replacing values. The append path is
+// removed entirely: per-column update replaces the VALUE cell of the
+// matching template row only (notation conversion and the «Размер» '-'
+// → size rule unchanged); unmatched parent columns are skipped,
+// unmatched template rows stay untouched. Zero header matches with a
+// table present keeps the description (no-drop) but marks
+// needs_manual_review with an amber note («колонки таблицы описания не
+// совпали с таблицей родителя — обновите таблицу вручную»). Hard rule:
+// the description table is updated by value replacement only, rows are
+// never added.
 // v1.3.25 changelog (mod-master description: name-based size swap first,
 // NAME only-when-empty): strategy 1 for the first-paragraph size swap is
 // NEW and name-based — the reference card's NAME (tpl.refName, stored
@@ -3946,13 +3960,17 @@
   // (same columns + same style); 3) v1.3.23 designation-code swap
   // (oldSize = templateSizeD, newSize = size-column value or key;
   // whitespace/dash-insensitive span match, normalized verify — a no-op
-  // is failure but the description is kept). (ii) Vertical table: one table
-  // row per column (ALL columns, key column included) — template rows
-  // whose key cell matches a column header (normalized) get the new value;
-  // notation conversion applies to every non-key, non-size column (size
-  // and key values stay verbatim); columns with no template row are
-  // APPENDED as cloned rows (the reference table/row/cell attrs stay
-  // intact); a bare «Размер» '-'/'—'/empty cell becomes newSize + ' мм'.
+  // is failure but the description is kept). (ii) Vertical table,
+  // IN-PLACE ONLY (v1.3.26 hard rule — rows are never added): template
+  // rows whose key cell matches a column header (normalized) get the new
+  // value (ALL columns incl. key); notation conversion applies to every
+  // non-key, non-size column (size and key values stay verbatim); parent
+  // columns with no template row are SKIPPED (the v1.3.16 clone-append is
+  // removed); template rows with no parent column stay untouched; a bare
+  // «Размер» '-'/'—'/empty cell becomes newSize + ' мм'. Returns
+  // tableRows (template rows with >= 2 cells) and tableMatched (parent
+  // columns whose header matched a template row) so the caller can flag
+  // a fully-unmatched table.
   // v1.3.23: replace every whole-token span in a tag-free text segment
   // whose canon form equals oldCanon with newRaw. Tokens are maximal
   // non-space runs; a span is 1..6 adjacent tokens (covers split codes
@@ -4751,6 +4769,10 @@
       }
     } catch (e) { /* sizeSwapped stays false -> honest manual */ }
     // (ii) Vertical table, generic: match key cells, set value cells.
+    // v1.3.26 hard rule — IN-PLACE ONLY, rows are never added: a parent
+    // column with no matching template row is skipped (the v1.3.16
+    // clone-append is removed); a template row with no matching parent
+    // column stays untouched.
     var trs = holder.querySelectorAll('tr');
     var cells = (nr && nr.cells) || {};
     var colList = [];
@@ -4762,12 +4784,12 @@
       colList.push({ header: h, norm: modmNormKey(h),
                      value: (!isKeyCol && !isSizeCol) ? modmConvertNotation(rawV) : rawV });
     }
-    // Reference row for appended columns (a clone keeps table/row/cell attrs).
-    var refRow = null;
+    var tableRows = 0;
+    var tableMatched = 0;
     var ri;
     for (ri = 0; ri < trs.length; ri++) {
       var rtds = trs[ri].querySelectorAll('td, th');
-      if (rtds.length >= 2) { refRow = trs[ri]; break; }
+      if (rtds.length >= 2) { tableRows++; }
     }
     for (var ci = 0; ci < colList.length; ci++) {
       var col = colList[ci];
@@ -4795,20 +4817,7 @@
           try { tds[1].textContent = col.value; } catch (e4) {}
         }
       }
-      if (!matched && col.value !== '') {
-        // Column missing from the template table — append a styled clone.
-        try {
-          if (refRow && refRow.parentNode) {
-            var fresh = refRow.cloneNode(true);
-            var ftds = fresh.querySelectorAll('td, th');
-            if (ftds.length >= 2) {
-              ftds[0].textContent = col.header;
-              ftds[1].textContent = col.value;
-              refRow.parentNode.appendChild(fresh);
-            }
-          }
-        } catch (e5) { /* append is best-effort */ }
-      }
+      if (matched) { tableMatched++; }
     }
     // v1.3.10: owner rule — plain <li> in generated descriptions: strip
     // style="text-align: justify;" from <li> opening tags ONLY (<p>/<h2>/
@@ -4855,7 +4864,8 @@
              sizeOldRaw: oldRawFound || nameOld || compOld || oldSize,
              sizeNewRaw: hintNew,
              sizeMatched: !!oldRawFound || nameMatched || compMatched,
-             sizeStrategy: sizeStrategy, nameHint: nameTgtHint };
+             sizeStrategy: sizeStrategy, nameHint: nameTgtHint,
+             tableRows: tableRows, tableMatched: tableMatched };
   }
 
   function modmRenderSeriesChooser(list) {
@@ -5331,7 +5341,16 @@
     // size by eye. v1.3.24: the note names the found span when one matched
     // («размер в описании замените вручную: было …, стало …»), otherwise
     // it says plainly what to write in («впишите размер <…> …»).
-    var descNeedsManual = !newDesc || sizeSwapFailed;
+    // v1.3.26: the description table updates in place only — when the
+    // template carries a table but ZERO of its rows matched a parent
+    // column, the values would silently stay at the reference's numbers,
+    // so the row goes to manual review with an amber note (no-drop: the
+    // description itself is still proposed). No table at all
+    // (tableRows === 0) is not a failure — there is nothing to update.
+    var tableRows = built && built.tableRows ? built.tableRows : 0;
+    var tableColsMatched = built && built.tableMatched ? built.tableMatched : 0;
+    var tableNoMatch = !!newDesc && tableRows > 0 && tableColsMatched === 0;
+    var descNeedsManual = !newDesc || sizeSwapFailed || tableNoMatch;
     var swapOld = built && built.sizeOldRaw ? String(built.sizeOldRaw) : '';
     var swapNew = built && built.sizeNewRaw ? String(built.sizeNewRaw) : '';
     var swapFound = !!(built && built.sizeMatched);
@@ -5349,11 +5368,17 @@
                     ? 'впишите размер ' + swapNew + ' в описании вручную'
                     : 'размер в описании замените вручную: было —, стало —')))
         : 'описание по шаблону, размер ' + sizeRaw + ' ' + sizeNote;
+    // v1.3.26: fully-unmatched table keeps the description but forces
+    // manual review — the values are still the reference's numbers.
+    if (tableNoMatch) {
+      swapNote += (swapNote ? ' ' : '') +
+        'колонки таблицы описания не совпали с таблицей родителя — обновите таблицу вручную';
+    }
     rows.push({
       sizeSwapFailed: sizeSwapFailed,
       missingEl: !newDesc,
       item: { field_id: 'DETAIL_TEXT', label: 'Описание (DETAIL_TEXT)',
-              value: newDesc || '', confidence: newDesc && !sizeSwapFailed ? 1 : 0,
+              value: newDesc || '', confidence: newDesc && !descNeedsManual ? 1 : 0,
               needs_manual_review: descNeedsManual,
               note: swapNote },
       snapField: { field_id: 'DETAIL_TEXT', label: 'Описание (DETAIL_TEXT)',
