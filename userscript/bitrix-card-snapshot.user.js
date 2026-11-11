@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.28
+// @version      1.3.29
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,13 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.29 changelog (mod-master parent link never proposed):
+// PROP[14] «Родительский элемент» is a system link (each mod already
+// points to its parent) and is NEVER proposed: MODM_TPL_BANNED_PIDS gains
+// '14', so it is never stored in tpl.filled at harvest and never rendered
+// as a fill row (defense in depth via modmIsTplEntryExcluded, shared by
+// both paths). Template remember still READS the live PROP[14] field
+// directly for parent resolution — read only, never written.
 // v1.3.28 changelog (mod-master description: joint header+value table
 // mapping — verbose template row labels map to terse parent columns):
 // the strict-equality header match is gone (it compared the template
@@ -2542,8 +2549,10 @@
   // the mod's EMPTY fields only (v1.3.20 copy-from-reference; the old
   // parent-common PROP[32]/[33]/[47] fill rows are gone).
   // NEVER written in the master fill path (hard owner rule): PROP[104]
-  // (articul — always by hand), PROP[798], PROP[802], PROP[266].
-  // The remaining linking (PROP[14], PROP[256]) stays manual.
+  // (articul — always by hand), PROP[798], PROP[802], PROP[266], PROP[14]
+  // («Родительский элемент» system link — each mod already points to its
+  // parent, never proposed, never overwritten).
+  // The remaining linking (PROP[256]) stays manual.
   // No apply_result is sent to the bridge (pilot stays local-only).
   // NEVER touched here: PROP[14], PROP[256], PROP[28]/[644].
 
@@ -2576,10 +2585,12 @@
   // copied even when filled on the reference (owner rule: articul is
   // always by hand; 798/802/266 are clamp legacy; v1.3.21: 555 «Код
   // товара для поиска» and 359 «Штрих код» are 1C/system codes — NEVER
-  // touched, like «Внешний код»).
+  // touched, like «Внешний код»; v1.3.29: 14 «Родительский элемент» is a
+  // system link — never proposed, never overwritten).
   var MODM_TPL_BANNED_PIDS = { '104': true, '798': true,
                               '802': true, '266': true,
-                              '555': true, '359': true };
+                              '555': true, '359': true,
+                              '14': true };
   // Exact field names owned by the template builders, never copied.
   var MODM_TPL_BANNED_NAMES = { 'NAME': true, 'DETAIL_TEXT': true,
     'DETAIL_TEXT_TYPE': true, 'PREVIEW_TEXT': true };
