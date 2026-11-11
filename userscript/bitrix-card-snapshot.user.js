@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.20
+// @version      1.3.22
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,27 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.22 changelog (canonical copied-field resolution): prop field
+// names embed the element id (PROP[32][268533:32] on the reference vs
+// PROP[32][268536:32] on the mod), so the stored verbatim name never
+// matches the target card — copied rows now resolve by CANONICAL prop
+// code (modmCanonFieldName: PROP[32][…] → PROP[32], mangled
+// PROP_32__… → PROP[32], plain names verbatim — a port of bridge
+// snapshot_code), tie-breaking multiple matches by live label. Rows use
+// the resolved element's real name/label for preview and apply; NAME and
+// DETAIL_TEXT paths are unchanged (template-built, verbatim field ids).
+// A field missing on this card is an honest unchecked manual row («поле
+// не найдено на этой карточке»). All exclusion rules untouched.
+// v1.3.21 changelog (1C/system code fields never touched, owner hard
+// rule): LOCKED_FIELDS gains PROP[555] «Код товара для поиска» and
+// PROP[359] «Штрих код» (bracket + mangled PROP_555__/PROP_359__ forms),
+// XML_ID/EXTERNAL_ID «Внешний код», and label /код товара|внешн/i —
+// these arrive locked:true in every snapshot, so the bridge locked-strip
+// never proposes them anywhere. Master copy path: hard-banned pids
+// {555, 359}, MODM_TPL_BANNED_NAME_RE (XML_ID/EXTERNAL_ID + both prop
+// forms), label denylist additions «код товара», «внешн», plus a broad
+// rule — any label containing «код» is excluded (documented: 1C/system
+// codes; «Символьный код» stays covered too). PROP[104] rule unchanged.
 // v1.3.20 changelog (copy-from-reference fill): «Запомнить шаблон
 // описания» additionally harvests tpl.filled — every non-empty live field
 // of the reference card except locked/articul (PROP[104], NAME, CODE,
@@ -216,6 +237,14 @@
   var LOCKED_FIELDS = [
     { namePattern: /^NAME$/ },
     { namePattern: /^CODE$/ },
+    // v1.3.21: 1C/system code fields — NEVER touched (owner hard rule).
+    // PROP[555] «Код товара для поиска», PROP[359] «Штрих код» (bracket
+    // and mangled PROP_555__/PROP_359__ snapshot field_id forms),
+    // XML_ID/EXTERNAL_ID «Внешний код».
+    { namePattern: /^PROP\[(555|359)\]/ },
+    { namePattern: /^PROP_(555|359)(?:_|$)/ },
+    { namePattern: /^(XML_ID|EXTERNAL_ID)$/ },
+    { labelPattern: /код товара|внешн/i },
     { labelPattern: /артикул/i },
     { labelPattern: /штрих[-\s]?код|штрихкод|barcode/i },
     { namePattern: /^CML2_BAR_CODE$/ },
@@ -2433,22 +2462,33 @@
   // v1.3.20 copy-from-reference: which live fields of the reference card
   // may be copied into empty mod fields. Hard-excluded prop ids — never
   // copied even when filled on the reference (owner rule: articul is
-  // always by hand; 798/802/266 are clamp legacy).
+  // always by hand; 798/802/266 are clamp legacy; v1.3.21: 555 «Код
+  // товара для поиска» and 359 «Штрих код» are 1C/system codes — NEVER
+  // touched, like «Внешний код»).
   var MODM_TPL_BANNED_PIDS = { '104': true, '798': true,
-                              '802': true, '266': true };
+                              '802': true, '266': true,
+                              '555': true, '359': true };
   // Exact field names owned by the template builders, never copied.
   var MODM_TPL_BANNED_NAMES = { 'NAME': true, 'DETAIL_TEXT': true,
     'DETAIL_TEXT_TYPE': true, 'PREVIEW_TEXT': true };
+  // v1.3.21: 1C/system code field names — never copied (both the bracket
+  // PROP[555]/PROP[359] and the mangled PROP_555__/PROP_359__ forms,
+  // plus the XML_ID/EXTERNAL_ID «Внешний код» element field).
+  var MODM_TPL_BANNED_NAME_RE = /^(XML_ID|EXTERNAL_ID)$|^(PROP\[(555|359)\]|PROP_(555|359)(?:_|$))/;
   // CATALOG-level field name prefixes (the CATALOG «Единица измерения»
   // field lives here — excluded; the PROP[33] «Ед. измерения» product
   // property has a PROP[33][…] name and stays allowed).
   var MODM_TPL_CATALOG_NAME_RE = /^(CML2_|CAT_|OFFER_)/;
   // System-field label denylist (normalized: lowercase, single spaces;
   // substring match). Price/stock/warehouse/SEO/link-list/service fields.
+  // v1.3.21: 1C/system code fields are NEVER copied — «Код товара для
+  // поиска», «Штрих код», «Внешний код», and (broad rule) any label
+  // containing «код» (system codes; «Символьный код» stays covered too).
   var MODM_TPL_DENY_LABELS = [
     'цен', 'валют', 'ндс', 'закупочн', 'старая цена', 'базовая цена',
     'остаток', 'количеств', 'в наличии', 'наличие', 'штрих', 'статус',
-    'склад', 'размещ', 'сортировк', 'внешн код', 'символ. код',
+    'склад', 'размещ', 'сортировк', 'код товара', 'внешн', 'код',
+    'символ. код',
     'вес (грамм)', 'коэффициент', 'единица измерения',
     'аналоги', 'сопутств', 'видео', 'набор', 'фасовка', 'кратность'
   ];
@@ -2463,8 +2503,12 @@
   }
 
   function modmTplPropPid(name) {
-    var m = /^PROP\[(\d+)\]/.exec(String(name || ''));
-    return m ? m[1] : null;
+    var s = String(name || '');
+    var m = /^PROP\[(\d+)\]/.exec(s);
+    if (m) { return m[1]; }
+    // Mangled snapshot field_id form (brackets flattened to underscores).
+    var m2 = /^PROP_(\d+)(?:_|$)/.exec(s);
+    return m2 ? m2[1] : null;
   }
 
   // Single exclusion predicate shared by harvest and fill rendering —
@@ -2474,6 +2518,7 @@
     if (!nm || MODM_TPL_BANNED_NAMES[nm]) { return true; }
     var pid = modmTplPropPid(nm);
     if (pid && MODM_TPL_BANNED_PIDS[pid]) { return true; }
+    if (MODM_TPL_BANNED_NAME_RE.test(nm)) { return true; }
     if (MODM_TPL_CATALOG_NAME_RE.test(nm)) { return true; }
     if (isLocked(nm, label || '')) { return true; }
     var norm = modmNormLabel(label || '');
@@ -4023,7 +4068,9 @@
   }
 
   // v1.3.20 copy-from-reference rows: for EACH tpl.filled entry, find the
-  // SAME field on the current card (by name attr) — a non-empty current
+  // SAME field on the current card (v1.3.22: by CANONICAL prop code — the
+  // stored verbatim name embeds the reference element id and never matches
+  // this card) — a non-empty current
   // value skips the row entirely (already filled); an empty one emits a
   // pre-checked row in the existing per-type apply shapes (text / select
   // with options / element-link via the shared layout-(b) path with the
@@ -4033,6 +4080,47 @@
   // Old templates without tpl.filled yield no rows and set
   // rows.tplFilledMissing (honest re-harvest hint); tpl.filled: [] sets
   // rows.tplFilledEmpty instead.
+  // v1.3.22: canonical field-name resolution (port of bridge
+  // snapshot_code semantics): PROP[32][268533:32] → PROP[32],
+  // PROP_468__… → PROP[468], plain names (NAME, XML_ID,
+  // DETAIL_TEXT_TYPE…) pass through verbatim.
+  function modmCanonFieldName(name) {
+    var s = String(name || '');
+    var m = /^PROP\[(\d+)\]/.exec(s);
+    if (m) { return 'PROP[' + m[1] + ']'; }
+    var m2 = /^PROP_(\d+)__/.exec(s);
+    if (m2) { return 'PROP[' + m2[1] + ']'; }
+    return s;
+  }
+
+  // Live (non-template) form elements on THIS card whose canonical name
+  // equals canon. Ambiguous matches (multi-value props) tie-break by the
+  // reference live label; otherwise document order (first visible wins).
+  function modmCollectCanonElements(canon, refLabel) {
+    var form = null;
+    try {
+      form = document.querySelector('form[name^="form_element_"]') || document;
+    } catch (e) { form = document; }
+    var list = null;
+    try { list = form.querySelectorAll('input, select, textarea'); }
+    catch (e2) { return []; }
+    var refNorm = modmNormLabel(refLabel || '');
+    var all = [];
+    var sameLabel = [];
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (isTemplateNode(el)) { continue; }
+      var nm = '';
+      try { nm = el.getAttribute('name') || ''; } catch (e3) { continue; }
+      if (!nm || modmCanonFieldName(nm) !== canon) { continue; }
+      all.push(el);
+      if (refNorm && modmNormLabel(rowLabel(el)) === refNorm) {
+        sameLabel.push(el);
+      }
+    }
+    return sameLabel.length ? sameLabel : all;
+  }
+
   function modmBuildCopiedRows(tpl) {
     var rows = [];
     var filled = tpl ? tpl.filled : null;
@@ -4048,7 +4136,10 @@
       var e = filled[i];
       if (!e || typeof e !== 'object' || !e.name) { continue; }
       if (modmIsTplEntryExcluded(e.name, e.label)) { continue; }
-      var els = findFieldElements(e.name);
+      // v1.3.22: resolve by CANONICAL prop code — the stored name embeds
+      // the reference element id and never matches this card verbatim.
+      var canon = modmCanonFieldName(e.name);
+      var els = modmCollectCanonElements(canon, e.label);
       var sel = null;
       var ta = null;
       var inp = null;
@@ -4069,6 +4160,7 @@
         var curVals = modmSelectValues(sel);
         if (curVals.length > 0) { continue; } // already filled
         var liveLabel = rowLabel(sel) || String(e.label || e.name);
+        var selName = sel.getAttribute('name') || e.name;
         var liveOpts = null;
         try { liveOpts = selectInfo(sel).options; } catch (ex) {}
         var itemOpts = (e.options &&
@@ -4076,30 +4168,32 @@
           e.options.length) ? e.options : (liveOpts || []);
         rows.push({
           missingEl: false,
-          item: { field_id: e.name, label: liveLabel,
+          item: { field_id: selName, label: liveLabel,
                   value: e.value, options: itemOpts,
                   confidence: 1, needs_manual_review: false, note: '' },
-          snapField: { field_id: e.name, label: liveLabel, type: 'select',
+          snapField: { field_id: selName, label: liveLabel, type: 'select',
                        value: (sel.multiple ? curVals : ''),
                        options: itemOpts }
         });
       } else if (ta) {
         var curText = '';
-        try { curText = snapshotTextareaValue(ta, e.name) || ''; }
+        var taName = ta.getAttribute('name') || e.name;
+        try { curText = snapshotTextareaValue(ta, taName) || ''; }
         catch (ex2) { curText = ta.value || ''; }
         if (String(curText).trim() !== '') { continue; } // already filled
         var taLabel = rowLabel(ta) || String(e.label || e.name);
         rows.push({
           missingEl: false,
-          item: { field_id: e.name, label: taLabel,
+          item: { field_id: taName, label: taLabel,
                   value: String(e.value === null || e.value === undefined
                     ? '' : e.value),
                   confidence: 1, needs_manual_review: false, note: '' },
-          snapField: { field_id: e.name, label: taLabel, type: 'textarea',
+          snapField: { field_id: taName, label: taLabel, type: 'textarea',
                        value: '' }
         });
       } else if (inp) {
         var inpLabel = rowLabel(inp) || String(e.label || e.name);
+        var inpName = inp.getAttribute('name') || e.name;
         var curRaw = String(inp.value || '').trim();
         if (String(e.type || 'text') === 'link') {
           // Link reference: filled = any id present ('0'/empty = empty).
@@ -4111,7 +4205,7 @@
                             text: dispText }];
           rows.push({
             missingEl: false,
-            item: { field_id: e.name, label: inpLabel, value: [dispText],
+            item: { field_id: inpName, label: inpLabel, value: [dispText],
                     value_id: linkId, valueIds: linkId ? [linkId] : [],
                     options: linkOpts,
                     confidence: linkId ? 1 : 0,
@@ -4119,7 +4213,7 @@
                     note: linkId ? ''
                       : 'нет id справочника — заполните вручную (значение: ' +
                         dispText + ')' },
-            snapField: { field_id: e.name, label: inpLabel, type: 'text',
+            snapField: { field_id: inpName, label: inpLabel, type: 'text',
                          value: curRaw,
                          note: 'linked/search (popup "..." button sibling)',
                          display_value: elementLinkDisplayText(inp),
@@ -4129,16 +4223,17 @@
           if (curRaw !== '') { continue; } // already filled
           rows.push({
             missingEl: false,
-            item: { field_id: e.name, label: inpLabel,
+            item: { field_id: inpName, label: inpLabel,
                     value: String(e.value === null || e.value === undefined
                       ? '' : e.value),
                     confidence: 1, needs_manual_review: false, note: '' },
-            snapField: { field_id: e.name, label: inpLabel, type: 'text',
+            snapField: { field_id: inpName, label: inpLabel, type: 'text',
                          value: curRaw }
           });
         }
       } else {
-        // Named nowhere on this card — honest manual row, never blocking.
+        // v1.3.22: canonical code matched nowhere on this card —
+        // honest manual row, never blocking.
         var missLabel = String(e.label || e.name);
         var missVal = Object.prototype.toString.call(e.value) === '[object Array]'
           ? e.value.join(', ') : String(e.value === null ||
@@ -4147,7 +4242,7 @@
           missingEl: true,
           item: { field_id: e.name, label: missLabel, value: missVal,
                   confidence: 0, needs_manual_review: true,
-                  note: 'строка ' + e.name + ' не найдена в форме' },
+                  note: 'поле не найдено на этой карточке' },
           snapField: { field_id: e.name, label: missLabel,
                        type: String(e.type || 'text'), value: '',
                        options: e.options || null }
