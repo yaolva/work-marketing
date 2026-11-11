@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.17
+// @version      1.3.18
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,13 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.18 changelog (empty common props never block): «Запомнить данные
+// серии» no longer errors on empty parent-common props — all 4 keys are
+// stored (empty ones as value:null) and the series saves whenever the
+// table part is valid; the success message lists skipped fields in one
+// line («Общие поля: … ✓, … — не заполнено у родителя (пропущено)»,
+// short labels derived from MODM_COMMON_PROPS). Fill side unchanged:
+// null commons already render as amber/manual, unchecked, never blocking.
 // v1.3.17 changelog (template without PROP[798]): «Запомнить шаблон
 // описания» no longer hard-requires PROP[798] — when it is empty the size
 // anchor comes from this card's series table row: PROP[104]-equals-key,
@@ -3064,6 +3071,27 @@
     return { common: common, missing: missing };
   }
 
+  // v1.3.18: one-line summary of the 4 parent-common props for the
+  // remember-series success message. Filled props get a '✓', empty parent
+  // props are listed as skipped — never an error, the series is stored
+  // either way (empty ones as value:null). Returns '' when none skipped.
+  function modmCommonSummary(missing) {
+    if (!missing || !missing.length) { return ''; }
+    var skipped = {};
+    for (var i = 0; i < missing.length; i++) {
+      if (missing[i] && missing[i].pid) { skipped[missing[i].pid] = true; }
+    }
+    var bits = MODM_COMMON_PROPS.map(function (def) {
+      var short = String(def.label || '')
+        .replace(/\s*\(PROP\[\d+\]\)\s*$/, '');
+      if (!short) { short = 'PROP[' + def.pid + ']'; }
+      return skipped[def.pid]
+        ? short + ' — не заполнено у родителя (пропущено)'
+        : short + ' ✓';
+    });
+    return 'Общие поля: ' + bits.join(', ') + '.';
+  }
+
   function modmDetailTextarea() {
     var ta = null;
     try { ta = document.getElementById('bxed_DETAIL_TEXT'); } catch (e) {}
@@ -3389,12 +3417,12 @@
       warn('mod-master: series stored with skipped rows: ' +
         JSON.stringify(parsed.skippedDetails));
     }
-    if (commonRes.missing.length) {
-      var commonWarn = commonRes.missing.map(function (def) {
-        return def.label + ' в карточке родителя не заполнено — ' +
-          'заполните родителя и перезапишите серию.';
-      }).join(' ');
-      msg += ' ' + commonWarn;
+    // v1.3.18: empty parent-common props never block the save — all 4
+    // keys are already stored above (empty ones as value:null); the
+    // success message only lists which fields were skipped.
+    var commonLine = modmCommonSummary(commonRes.missing);
+    if (commonLine) {
+      msg += ' ' + commonLine;
       warn('mod-master: series stored with empty parent-common props: ' +
         commonRes.missing.map(function (d) { return d.pid; }).join(','));
     }
