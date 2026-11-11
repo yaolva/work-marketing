@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.16
+// @version      1.3.17
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,16 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.17 changelog (template without PROP[798]): «Запомнить шаблон
+// описания» no longer hard-requires PROP[798] — when it is empty the size
+// anchor comes from this card's series table row: PROP[104]-equals-key,
+// else NAME-contains-key (whitespace- and dash-tolerant, longest key
+// wins), else the fill-mode size select acts as a row picker (pick the
+// row + click «Запомнить шаблон описания» again to complete). No stored
+// series for the parent → clear order-guiding error (series first, then
+// template). The store gains templateSizeD_source ('prop798' |
+// 'series_row' | 'picked'); all consumers only read templateSizeD
+// (semantics unchanged).
 // v1.3.16 changelog (column-agnostic series): the parent size table is no
 // longer recognized by column names — the LARGEST table in DETAIL_TEXT
 // wins (needs >= MODM_TABLE_MIN_ROWS = 3 data rows); the key column is
@@ -2550,6 +2560,86 @@
     return '';
   }
 
+  // v1.3.17: canonical form for template-row matching — lowercase, all
+  // whitespace and dash variants stripped ('S12M-SCLCR 06', 'S12M SCLCR 06'
+  // and 's12m-sclcr06' are the same token). Dash tolerance is deliberate:
+  // real mod NAMEs often drop the dash ('S10K SCLCR 06' vs the series key
+  // 'S10K-SCLCR 06'). Dots/commas/slashes stay significant and are kept.
+  function modmCanonCode(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/[\s\u00a0]+/g, '')
+      .replace(/[-\u2013\u2014\u2212]/g, '')
+      .toLowerCase();
+  }
+
+  // v1.3.17: match THIS mod card to a series row for the template size
+  // anchor. Article path: normalized PROP[104] equals a row key (or its
+  // raw form). NAME path: the card NAME contains a row key (whitespace-
+  // and dash-tolerant substring; the longest matching key wins so a short
+  // key never shadows a longer one; keys shorter than 3 chars never match
+  // by substring). Returns { row, via } ('article' | 'name') or null.
+  function modmMatchTemplateRow(series, articleRaw, modName) {
+    if (!series || !series.sizes || !series.sizes.length) { return null; }
+    var i, nr;
+    var art = modmCanonCode(modmNormArticle(articleRaw || ''));
+    if (art) {
+      for (i = 0; i < series.sizes.length; i++) {
+        nr = modmNormalizeRow(series.sizes[i]);
+        if (!nr) { continue; }
+        if (modmCanonCode(modmNormArticle(nr.key || '')) === art ||
+            (nr.keyRaw &&
+              modmCanonCode(modmNormArticle(nr.keyRaw)) === art)) {
+          return { row: series.sizes[i], via: 'article' };
+        }
+      }
+    }
+    var nameCanon = modmCanonCode(modName || '');
+    if (nameCanon) {
+      var best = null;
+      var bestLen = 0;
+      for (i = 0; i < series.sizes.length; i++) {
+        nr = modmNormalizeRow(series.sizes[i]);
+        if (!nr) { continue; }
+        var cands = [nr.key];
+        if (nr.keyRaw) { cands.push(nr.keyRaw); }
+        for (var k = 0; k < cands.length; k++) {
+          var ck = modmCanonCode(cands[k] || '');
+          if (ck && ck.length >= 3 && nameCanon.indexOf(ck) !== -1 &&
+              ck.length > bestLen) {
+            best = series.sizes[i];
+            bestLen = ck.length;
+          }
+        }
+      }
+      if (best) { return { row: best, via: 'name' }; }
+    }
+    return null;
+  }
+
+  // v1.3.17: read the picked row from the existing fill-mode size select
+  // (#bcf5mm-size, populated by modmRefreshInfo). Generic series carry
+  // row-index values (duplicate-key safe); legacy named-field series carry
+  // article values — same split as modmFillAsMod. Returns the raw stored
+  // row or null (nothing picked / stale panel value).
+  function modmPickedSeriesRow(series) {
+    var sel = null;
+    try { sel = document.getElementById('bcf5mm-size'); } catch (e) { sel = null; }
+    if (!sel || String(sel.value || '') === '') { return null; }
+    var raw = String(sel.value);
+    var generic = !!(series.keyHeader ||
+      (series.sizes[0] && series.sizes[0].cells));
+    var i;
+    if (generic) {
+      var idx = parseInt(raw, 10);
+      if (!isNaN(idx) && series.sizes[idx]) { return series.sizes[idx]; }
+      return null;
+    }
+    for (i = 0; i < series.sizes.length; i++) {
+      if (String(series.sizes[i].article) === raw) { return series.sizes[i]; }
+    }
+    return null;
+  }
+
   // v1.3.12: article-cell normalization — strip ALL whitespace
   // (spaces/nbsp/tabs) BEFORE validation. cellText already collapsed runs
   // to single spaces, so this is the second step: '155 170 6 12' →
@@ -3080,7 +3170,10 @@
     }
     else { parts.push('серия НЕ записана'); }
     if (modmValidTemplate(tpl)) {
-      parts.push('шаблон: размер ' + tpl.templateSizeD);
+      // v1.3.17: series-row anchors are marked (old templates carry no key).
+      var tplSrc = (tpl.templateSizeD_source === 'series_row' ||
+        tpl.templateSizeD_source === 'picked') ? ' (из таблицы)' : '';
+      parts.push('шаблон: размер ' + tpl.templateSizeD + tplSrc);
       if (tpl.sizeMissing) { parts.push('NAME без размера'); }
     } else { parts.push('шаблон НЕ записан'); }
     info.innerHTML = escHtml(seriesLine) + '<br>' +
@@ -3332,9 +3425,53 @@
     }
     var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
     var templateSizeD = modmNormSizeD(p798 ? String(p798.value || '') : '');
+    // v1.3.17: size-anchor provenance. PROP[798] cards keep the legacy
+    // anchor; PROP[798]-less cards (e.g. резцы) anchor to their series
+    // table row instead of failing: auto-match by PROP[104]/NAME, else the
+    // picked row from the size select (second click completes).
+    var templateSource = 'prop798';
+    var anchorRow = null;
+    var anchorFrom = '';
+    var anchorVia = '';
     if (!templateSizeD) {
-      modmStatus('PROP[798] (Min-Max диаметр зажима) пуст — шаблон привязывается к размеру.', true);
-      return;
+      var seriesForAnchor = modmGet(modmSeriesKey(parentId));
+      if (!modmValidSeries(seriesForAnchor)) {
+        modmStatus('Сначала нажмите «Запомнить данные серии» на карточке родителя — шаблону нужна строка таблицы (серия родителя ' + parentId + ' не записана).', true);
+        return;
+      }
+      var p104anchor = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
+      var anchorMatch = modmMatchTemplateRow(seriesForAnchor,
+        p104anchor ? String(p104anchor.value || '').trim() : '', modName);
+      if (anchorMatch) {
+        anchorRow = modmNormalizeRow(anchorMatch.row);
+        anchorVia = anchorMatch.via;
+        templateSource = 'series_row';
+      } else {
+        // No auto match — the fill-mode size select doubles as the row
+        // picker: point it at THIS parent's series, ask, and let a second
+        // click (with a picked row) complete the action.
+        var pickedAnchorRow = modmPickedSeriesRow(seriesForAnchor);
+        if (pickedAnchorRow) {
+          anchorRow = modmNormalizeRow(pickedAnchorRow);
+          anchorVia = 'picked';
+          templateSource = 'picked';
+        } else {
+          modmSet('last', { parentId: parentId });
+          try { modmRefreshInfo(); } catch (e) {}
+          modmStatus('PROP[798] пуст, строка таблицы по артикулу/названию не опознана — выберите строку таблицы для этой модификации в списке «Размер для заполнения» и нажмите «Запомнить шаблон описания» ещё раз.', true);
+          warn('mod-master: template needs a row pick (parent ' + parentId + ').');
+          return;
+        }
+      }
+      if (anchorRow) {
+        var anchorSize = modmRowSizeValue(anchorRow);
+        templateSizeD = modmNormSizeD(anchorSize.value || '');
+        anchorFrom = anchorSize.from || '';
+      }
+      if (!templateSizeD) {
+        modmStatus('Строка таблицы не дала размер-привязку — выберите другую строку и нажмите «Запомнить шаблон описания» ещё раз.', true);
+        return;
+      }
     }
     // v1.3.7: the template card's own articul (PROP[104]) is stored for the
     // NAME articul substitution at fill time (template token → row article).
@@ -3370,6 +3507,7 @@
     }
     var tpl = { parentId: parentId,
                 templateSizeD: templateSizeD,
+                templateSizeD_source: templateSource,
                 sizeMissing: sizeMissing,
                 descTemplate: descHtml,
                 savedAt: new Date().toISOString() };
@@ -3429,7 +3567,21 @@
       warn('mod-master: modmRefreshInfo failed after template store:', e);
     }
     var msg = 'Шаблон записан: родитель ' + parentId + ', размер ' +
-      templateSizeD + '.';
+      templateSizeD;
+    // v1.3.17: anchor provenance — which row/header supplied templateSizeD.
+    if (templateSource !== 'prop798' && anchorRow) {
+      msg += ' (строка таблицы «' + modmRowKeyDisplay(anchorRow) + '»' +
+        (anchorVia === 'picked' ? ', выбрана вручную'
+          : (anchorVia === 'name' ? ', опознана по названию'
+            : ', опознана по артикулу')) +
+        (anchorFrom ? ', колонка «' + anchorFrom + '»'
+          : ', колонки «размер» нет — взят ключ') + ')';
+      log('mod-master: template anchor from series row "' +
+        modmRowKeyDisplay(anchorRow) + '" via ' + anchorVia +
+        (anchorFrom ? ' (column "' + anchorFrom + '")' : ' (key fallback)') +
+        ' for parent ' + parentId + '.');
+    }
+    msg += '.';
     if (sizeMissing) {
       msg += ' размер не найден в названии — шаблон названия не записан.';
       warn('mod-master: template stored with sizeMissing (NAME lacks "' +
