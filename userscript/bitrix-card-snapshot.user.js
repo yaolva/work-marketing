@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.26
+// @version      1.3.27
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,19 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.27 changelog (mod-master description: bold-proof table match):
+// size-table column headers wrapped in <b> (visual-editor bold) broke
+// the description-table update on a live run — zero header matches, the
+// values stayed at the reference's numbers with the v1.3.26 amber note.
+// Header/value reads now go through an explicit tag strip
+// (modmStripTags: <...> removed, &nbsp;/&#160; to space) at every point:
+// parent harvest cells, template row-header read, and both sides of the
+// normalized comparison (so series memories whose stored headers still
+// carry raw markup match too). modmNormKey delegates to the same strip,
+// so every header comparison ({Header} NAME tokens, size/inch column
+// lookup included) is tag-insensitive. In-place-only, no appends and
+// the zero-match amber are unchanged; swap strategies and the template
+// capture path needed no change (tag-aware <p> windowing verified).
 // v1.3.26 changelog (mod-master description: table in-place only, no
 // appends): the v1.3.16 generic-table rework appended parent columns with
 // no template-table row as styled clones — on series whose template
@@ -3071,8 +3084,20 @@
     }
   }
 
+  // v1.3.27: explicit tag strip for header/value reads. DOM reads
+  // (textContent) never carry tags, and modmNormKey strips them as a
+  // backstop — but series/template memories harvested long ago may hold
+  // raw markup in stored header strings ('<b>Ød, мм</b>'). Strip at READ
+  // time (the stored record itself is never rewritten), so old polluted
+  // memories still match. Tags become a space (never glued words),
+  // nbsp entities collapse like the nbsp char.
+  function modmStripTags(s) {
+    return String(s || '').replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;|&#160;/gi, ' ');
+  }
+
   function modmNormKey(s) {
-    return String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+    return modmStripTags(s).replace(/\s+/g, ' ')
       .replace(/\u00a0/g, ' ').trim().toLowerCase();
   }
 
@@ -3160,7 +3185,10 @@
       return found;
     }
     function cellStr(td) {
-      return String(td.textContent || '').replace(/\s+/g, ' ').trim();
+      // v1.3.27: explicit tag strip (bold <b> headers from the visual
+      // editor) — textContent is tag-free by definition, this covers
+      // entity-encoded markup surviving modmDecodeEntities.
+      return modmStripTags(td.textContent || '').replace(/\s+/g, ' ').trim();
     }
     // Largest table by data-row count (header = first tr).
     var best = null;
@@ -4781,7 +4809,11 @@
       var rawV = String(cells[h] === null || cells[h] === undefined ? '' : cells[h]);
       var isKeyCol = !!(nr.keyHeader && h === nr.keyHeader);
       var isSizeCol = !!(sizeInfo.from && h === sizeInfo.from);
-      colList.push({ header: h, norm: modmNormKey(h),
+      // v1.3.27: both sides tag-stripped before normalize (defense in
+      // depth — a stored series whose headers still carry raw '<b>…</b>'
+      // markup from an old harvest matches a clean template row and
+      // vice versa; modmNormKey strips again as backstop).
+      colList.push({ header: h, norm: modmNormKey(modmStripTags(h)),
                      value: (!isKeyCol && !isSizeCol) ? modmConvertNotation(rawV) : rawV });
     }
     var tableRows = 0;
@@ -4798,7 +4830,8 @@
         var tds = trs[ri].querySelectorAll('td, th');
         if (tds.length < 2) { continue; }
         var tkey = '';
-        try { tkey = modmNormKey(tds[0].textContent); } catch (e) { continue; }
+        try { tkey = modmNormKey(modmStripTags(tds[0].textContent)); }
+        catch (e) { continue; }
         if (tkey !== col.norm) { continue; }
         matched = true;
         // Ex-(nit b): the vertical table's own «Размер» row carries a '-' —
@@ -4807,7 +4840,8 @@
         if ((col.norm === 'размер' || col.norm === 'размер,') && newSize &&
             (col.value === '' || col.value === '-' || col.value === '\u2014')) {
           var cur = '';
-          try { cur = modmNormKey(tds[1].textContent); } catch (e2) {}
+          try { cur = modmNormKey(modmStripTags(tds[1].textContent)); }
+          catch (e2) {}
           if (cur === '-' || cur === '' || cur === '\u2014') {
             try { tds[1].textContent = newSize + ' мм'; } catch (e3) {}
             continue;
