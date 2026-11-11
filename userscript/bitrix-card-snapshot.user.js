@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.14
+// @version      1.3.15
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,11 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.15 changelog (rich-editor read fix): snapshot() no longer trusts a
+// stale/empty textarea at face value — when the value is empty, it asks the
+// live BXHtmlEditor instance (same Get-lookup the writer helpers use) for
+// the real content and uses that instead (try/catch, textarea fallback).
+// Fixes empty DETAIL_TEXT on cards open in visual mode. Nothing else changes.
 // v1.3.14 changelog (compact owner-sources bar): visible label is now
 // just «Источники» (input tooltip kept); the bar is a slim one-row flex
 // strip (max-width 280px, 11px font, ~20px input) instead of the large
@@ -387,6 +392,28 @@
     return { options: options, selected: selected };
   }
 
+  function snapshotTextareaValue(el, name) {
+    // Rich-editor read (v1.3.15): in visual mode the real textarea is
+    // hidden and stale/empty — the live content sits in the BXHtmlEditor
+    // instance (same Get-lookup the writer helpers use). Empty textarea
+    // + editor content -> editor text; anything else -> textarea value.
+    var current = '';
+    try { current = el.value || ''; } catch (e) { current = ''; }
+    if (current && String(current).trim()) { return current; }
+    try {
+      var ed = null;
+      if (window.BXHtmlEditor &&
+          typeof window.BXHtmlEditor.Get === 'function') {
+        ed = window.BXHtmlEditor.Get(name) || null;
+      }
+      if (ed && typeof ed.GetContent === 'function') {
+        var html = ed.GetContent();
+        if (html && String(html).trim()) { return String(html); }
+      }
+    } catch (e2) { /* fall through to the textarea value */ }
+    return current;
+  }
+
   function snapshot() {
     var form = document.querySelector('form[name^="form_element_"]') || document;
 
@@ -481,7 +508,7 @@
         entry.value = el.multiple ? info.selected : el.value;
       } else if (tag === 'textarea') {
         entry.type = 'textarea';
-        entry.value = el.value;
+        entry.value = snapshotTextareaValue(el, name);
       } else if (el.type === 'hidden') {
         // One of HIDDEN_FIELD_NAMES (checked above): PREVIEW_TEXT is a
         // hidden-only input; DETAIL_PICTURE/PREVIEW_PICTURE value carriers.

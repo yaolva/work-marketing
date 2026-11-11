@@ -68,6 +68,25 @@ Method:
   the owner manufacturer page counts as one of the independent
   confirmations (still cross-check numeric facts when the page alone is
   thin). When NO owner URLs are present, behave exactly as today.
+- Series fill (modifications by analogy): when a batch card carries a
+  "series" block, it is a modification card to be filled BY ANALOGY
+  with the reference card using the matched table row. NAME: replicate
+  the reference NAME pattern, swapping in the values that differ
+  between the reference row and this row (size/code tokens) — if the
+  analogy is ambiguous, propose your best guess AND
+  needs_manual_review=true. DETAIL_TEXT: same structure as the
+  reference description; swap size/code values; build the vertical
+  «Размеры» table from ALL series headers for the matched row
+  (generic — do NOT keyword-match column names; copy the reference's
+  table style). PROP fields: copy the reference's values for
+  variant-independent fields; size/code-dependent props take the
+  matched row's values (key column value -> articul-type field when
+  present). Cite nothing new: values transferred from the owner's
+  table/reference are stamped series_transferred by the pipeline (no
+  source_url needed); do NOT invent facts beyond the table/reference
+  — anything not derivable -> skip or needs_manual_review. Selects
+  still must match options exactly. No series block -> current
+  behavior unchanged.
 - CAPTCHA/antibot/login-walled pages are unusable: do not bypass, mark the
   affected fields needs_manual_review=true.
 - Descriptions ("Polnoe opisanie", "Osobennosti", keyword fields):

@@ -54,6 +54,12 @@ Rules (MAP.md Stage 4):
      missing ones are a soft flag ("keywords_missing_existing").
      Soft flags with rule-6 mechanics; the META KEYWORDS template row
      never matches this guard (code-only match on PROP[506]).
+   13. Items stamped series_transferred (server-side series fill:
+     values transferred from the owner's parent size table /
+     reference card, not from a fetched page) are exempt from the
+     missing_source reason (rule 1). Every other rule — select
+     options, unknown field, features guards, META guards, keywords
+     guards — applies to stamped items unchanged.
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -675,7 +681,7 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
         sources = [str(url).strip() for url in sources
                    if str(url).strip()]
         item["source_url"] = sources
-        if not sources:
+        if not sources and not item.get("series_transferred"):
             reasons.append("missing_source")
 
         if known is not None and known["is_select"]:

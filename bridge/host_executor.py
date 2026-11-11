@@ -52,6 +52,16 @@ except ImportError:  # same fallback as above
     from brand_dict import (BRAND_DICT_FILENAME, attach_brand_ids,
                             load_brand_dict)
 
+try:
+    from series_fill import (detect_key_column, extract_child_ids,
+                             is_code_like, normalize_code,
+                             parse_html_tables, pick_largest_table)
+except ImportError:  # same fallback as above
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from series_fill import (detect_key_column, extract_child_ids,
+                             is_code_like, normalize_code,
+                             parse_html_tables, pick_largest_table)
+
 # ---- Configurable values: env var or named constant, never hardcoded ----
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -102,6 +112,29 @@ MAX_BATCH_LABEL_CHARS = int(os.environ.get("PIPELINE_MAX_LABEL_CHARS",
 # first. Caps are configurable, never hardcoded inline.
 MAX_OWNER_URLS = int(os.environ.get("PIPELINE_MAX_OWNER_URLS", "5"))
 MAX_OWNER_URL_LEN = int(os.environ.get("PIPELINE_MAX_OWNER_URL_LEN", "500"))
+# Server-side series fill (modifications by analogy): the parent card
+# carries the size table in DETAIL_TEXT plus the child ID list in
+# PROP[256]; the first filled child is stored as the reference sample,
+# later children are drafted against it. Series state lives in
+# knowledge/pipeline/series/<parent_id>.json (gitignored runtime state).
+# All limits are env-overridable, never hardcoded inline.
+SERIES_DIR = os.environ.get("PIPELINE_SERIES_DIR",
+                            os.path.join(PIPELINE_DIR, "series"))
+SERIES_PARENT_PROP = "PROP[256]"  # child ID list on the parent card
+SERIES_PARENT_LINK_PROP = "PROP[14]"  # parent ID on a modification card
+SERIES_MIN_ROWS = int(os.environ.get("PIPELINE_SERIES_MIN_ROWS", "3"))
+SERIES_MAX_TABLES = int(os.environ.get("PIPELINE_SERIES_MAX_TABLES", "20"))
+SERIES_MAX_ROWS = int(os.environ.get("PIPELINE_SERIES_MAX_ROWS", "500"))
+SERIES_MAX_ROW_CELLS = int(os.environ.get("PIPELINE_SERIES_MAX_ROW_CELLS",
+                                          "50"))
+SERIES_MAX_CELL_CHARS = int(os.environ.get("PIPELINE_SERIES_MAX_CELL_CHARS",
+                                           "2000"))
+SERIES_MAX_DETAIL_CHARS = int(os.environ.get(
+    "PIPELINE_SERIES_MAX_DETAIL_CHARS", "4000"))
+SERIES_MAX_REF_PROPS = int(os.environ.get("PIPELINE_SERIES_MAX_REF_PROPS",
+                                          "12"))
+SERIES_MAX_REF_PROP_CHARS = int(os.environ.get(
+    "PIPELINE_SERIES_MAX_REF_PROP_CHARS", "1000"))
 
 _BUNDLED_OPENCODE = os.path.expanduser("~/.opencode/bin/opencode")
 OPENCODE_BIN = os.environ.get("OPENCODE_BIN",
@@ -613,6 +646,11 @@ def _batch_card_entry(item, profile, category):
     if owner_urls:
         entry["owner_source_urls"] = owner_urls
         entry["owner_reference"] = owner_reference_line(owner_urls)
+    series = item.get("series") if isinstance(item, dict) else None
+    if isinstance(series, dict) and series:
+        entry["series"] = series
+        entry["series_instruction"] = series_instruction_line(
+            series.get("parent_id"))
     return entry
 
 
@@ -633,6 +671,374 @@ def build_batch_file(batch, profile, dest_path, category=None):
           % (dest_path, len(doc["batch"]), kept,
              os.path.getsize(dest_path)), flush=True)
     return dest_path
+
+
+# ---- Server-side series fill (modifications by analogy) ----
+#
+# Pairing reads PROP[14]/PROP[256] from the RAW payload fields (they are
+# dropped from the agent batch by contract filtering, so batch_fields
+# output never carries them). Parent snapshots store SERIES CONTEXT
+# (size table + children); the first child snapshot becomes the
+# REFERENCE sample (stored, marked done, no agent run); later children
+# are FILL TARGETS (series block injected into the batch).
+
+def _raw_prop_entries(payload, prop_code):
+    """Raw snapshot field entries for one canonical PROP code."""
+    entries = []
+    fields = payload.get("fields", []) if isinstance(payload, dict) else []
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        if snapshot_code(field.get("field_id")) == prop_code:
+            entries.append(field)
+    return entries
+
+
+def series_child_ids(payload):
+    """All linked child ids from the raw PROP[256] carrier values."""
+    ids = []
+    for field in _raw_prop_entries(payload, SERIES_PARENT_PROP):
+        for child_id in extract_child_ids(field.get("value")):
+            if child_id not in ids:
+                ids.append(child_id)
+    return ids
+
+
+def series_parent_id(payload):
+    """Parent id from the raw PROP[14] carrier values (first id wins)."""
+    for field in _raw_prop_entries(payload, SERIES_PARENT_LINK_PROP):
+        ids = extract_child_ids(field.get("value"))
+        if ids:
+            return ids[0]
+    return None
+
+
+def series_detail_html(payload):
+    """Current DETAIL_TEXT value from the raw payload fields."""
+    for field in _raw_prop_entries(payload, "DETAIL_TEXT"):
+        value = field.get("value")
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def series_state_path(parent_id):
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(parent_id or "")).strip("_")
+    return os.path.join(SERIES_DIR, (safe or "unknown") + ".json")
+
+
+def load_series_state(parent_id):
+    try:
+        data = load_json_file(series_state_path(parent_id))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def load_all_series_states():
+    """Every stored series context, keyed by parent_id."""
+    states = {}
+    try:
+        names = sorted(os.listdir(SERIES_DIR))
+    except OSError:
+        return states
+    for name in names:
+        if not name.endswith(".json") or name.startswith(".tmp-"):
+            continue
+        try:
+            data = load_json_file(os.path.join(SERIES_DIR, name))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("parent_id"):
+            states[str(data["parent_id"])] = data
+    return states
+
+
+def _split_display_names(display):
+    """Child names from a carrier span text (comma/semicolon/newlines)."""
+    if not isinstance(display, str) or not display.strip():
+        return []
+    return [part.strip() for part in re.split(r"[\n;,]+", display)
+            if part.strip()]
+
+
+def store_parent_series(payload, request_id):
+    """Persist SERIES CONTEXT from a parent snapshot.
+
+    Returns the state dict, or None when this payload is not a usable
+    parent (fewer than 2 child ids, or no size table in DETAIL_TEXT).
+    A previously stored reference sample survives a parent re-send.
+    """
+    child_ids = series_child_ids(payload)
+    if len(child_ids) < 2:
+        return None
+    card_id = str(payload.get("card_id") or "") \
+        if isinstance(payload, dict) else ""
+    tables = parse_html_tables(series_detail_html(payload),
+                               max_tables=SERIES_MAX_TABLES,
+                               max_rows=SERIES_MAX_ROWS,
+                               max_cells=SERIES_MAX_ROW_CELLS,
+                               max_cell_chars=SERIES_MAX_CELL_CHARS)
+    table = pick_largest_table(tables, min_rows=SERIES_MIN_ROWS)
+    if table is None:
+        print("executor: series parent %s has %d children but no size "
+              "table (>= %d rows) in DETAIL_TEXT"
+              % (card_id, len(child_ids), SERIES_MIN_ROWS), flush=True)
+        return None
+    names = []
+    for field in _raw_prop_entries(payload, SERIES_PARENT_PROP):
+        names.extend(_split_display_names(field.get("display_value")))
+    children = []
+    for index, child_id in enumerate(child_ids):
+        name = None
+        if len(names) == len(child_ids) and index < len(names):
+            name = names[index]
+        children.append({"id": child_id, "name": name})
+    key_col = detect_key_column(table)
+    previous = load_series_state(card_id)
+    state = {
+        "parent_id": card_id,
+        "parent_name": identity_of(payload).get("name"),
+        "table": table,
+        "key_col": key_col,
+        "children": children,
+        "source_request_id": request_id,
+        "saved_at": utcnow_iso(),
+    }
+    if isinstance(previous, dict) \
+            and isinstance(previous.get("reference"), dict):
+        state["reference"] = previous["reference"]
+    os.makedirs(SERIES_DIR, exist_ok=True)
+    write_json_file(series_state_path(card_id), state)
+    print("executor: series context stored for parent %s "
+          "(%d table rows, key col %d, %d children)"
+          % (card_id, len(table["rows"]), key_col, len(children)),
+          flush=True)
+    return state
+
+
+def store_series_reference(state, payload, request_id, profile, category):
+    """Classify this child as the REFERENCE sample (no agent run).
+
+    Stores its verbatim batch field list + identity into the series
+    file, then marks the request done WITHOUT any `opencode run`
+    invocation (status result stays null — a reference card
+    deliberately gets no result file).
+    """
+    fields = batch_fields(payload, profile, category or CATEGORY)
+    state["reference"] = {
+        "request_id": request_id,
+        "card_id": payload.get("card_id"),
+        "identity": identity_of(payload),
+        "fields": fields,
+        "saved_at": utcnow_iso(),
+    }
+    write_json_file(series_state_path(state["parent_id"]), state)
+    prior = read_status(request_id)
+    try:
+        attempts = int(prior.get("attempts", 0))
+    except (TypeError, ValueError):
+        attempts = 0
+    write_json_file(status_path(request_id), {
+        "request_id": request_id,
+        "state": "done",
+        "attempts": attempts,
+        "invocations": 0,
+        "result": None,
+        "error": None,
+        "note": "series reference stored; no draft needed",
+        "updated_at": utcnow_iso(),
+    })
+    print("executor: %s reference stored for series parent %s "
+          "(no agent run)" % (request_id, state["parent_id"]), flush=True)
+    return state
+
+
+def _payload_codes(payload):
+    """Normalized code-like values carried by this card's own fields."""
+    codes = []
+    fields = payload.get("fields", []) if isinstance(payload, dict) else []
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        value = field.get("value")
+        if isinstance(value, bool) or value is None:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        if "артикул" in str(field.get("label", "")).casefold():
+            for token in re.split(r"[\s,;]+", text):
+                norm = normalize_code(token)
+                if norm and is_code_like(token) and norm not in codes:
+                    codes.append(norm)
+        elif is_code_like(text):
+            norm = normalize_code(text)
+            if norm not in codes:
+                codes.append(norm)
+    return codes
+
+
+def match_series_row(state, payload):
+    """Match this card to a parent-table row index, or None.
+
+    (1) index of this card_id in the stored children ID list;
+    (2) digit-carrying name-token match into the row cells;
+    (3) article/code match against the key column.
+    """
+    table = state.get("table") if isinstance(state, dict) else None
+    rows = table.get("rows") if isinstance(table, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    card_id = str(payload.get("card_id") or "") \
+        if isinstance(payload, dict) else ""
+    children = state.get("children") if isinstance(state, dict) else None
+    if not isinstance(children, list):
+        children = []
+    ids = [str(child.get("id")) for child in children
+           if isinstance(child, dict)]
+    if card_id and card_id in ids:
+        index = ids.index(card_id)
+        if index < len(rows):
+            return index
+    child_name = None
+    for child in children:
+        if isinstance(child, dict) and str(child.get("id")) == card_id:
+            child_name = child.get("name")
+            break
+    if isinstance(child_name, str) and child_name.strip():
+        tokens = [token for token in re.split(r"\s+", child_name.strip())
+                  if len(token) >= 3
+                  and any(char.isdigit() for char in token)]
+        blobs = [" ".join(cell for cell in row).casefold()
+                 for row in rows if isinstance(row, list)]
+        for token in tokens:
+            needle = token.casefold()
+            for index, blob in enumerate(blobs):
+                if needle and needle in blob:
+                    return index
+    try:
+        key_col = int(state.get("key_col", 0))
+    except (TypeError, ValueError):
+        key_col = 0
+    codes = _payload_codes(payload)
+    if codes:
+        for index, row in enumerate(rows):
+            if not isinstance(row, list) or key_col >= len(row):
+                continue
+            if normalize_code(row[key_col]) in codes:
+                return index
+    return None
+
+
+def reference_excerpt(state):
+    """Small reference sample for the prompt: NAME + DETAIL_TEXT + props."""
+    ref = state.get("reference") if isinstance(state, dict) else None
+    if not isinstance(ref, dict):
+        return {}
+    excerpt = {}
+    identity = ref.get("identity")
+    if not isinstance(identity, dict):
+        identity = {}
+    if identity.get("name"):
+        excerpt["NAME"] = str(identity["name"])[:500]
+    if identity.get("article"):
+        excerpt["article"] = str(identity["article"])[:120]
+    props = {}
+    fields = ref.get("fields")
+    if not isinstance(fields, list):
+        fields = []
+    for entry in fields:
+        if not isinstance(entry, dict):
+            continue
+        field_id = str(entry.get("field_id") or "")
+        value = entry.get("value")
+        if isinstance(value, bool) or value is None:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        if field_id == "DETAIL_TEXT":
+            excerpt["DETAIL_TEXT"] = text[:SERIES_MAX_DETAIL_CHARS]
+            continue
+        if not field_id.startswith("PROP["):
+            continue
+        if text in props.values():
+            continue
+        props[field_id] = text[:SERIES_MAX_REF_PROP_CHARS]
+        if len(props) >= SERIES_MAX_REF_PROPS:
+            break
+    if props:
+        excerpt["props"] = props
+    return excerpt
+
+
+def series_instruction_line(parent_id):
+    """English prompt line pointing the draft agent at the series block."""
+    return ("Series context: this card is a modification of parent %s. "
+            "Fill it BY ANALOGY with the reference card (see the series "
+            "block): swap in this card's matched row values, copy "
+            "variant-independent fields from the reference. Values taken "
+            "from the owner's table/reference need no source_url "
+            "(stamped series_transferred); anything not derivable gets "
+            "needs_manual_review=true." % (parent_id,))
+
+
+def _row_as_dict(headers, row):
+    width = max(len(headers), len(row) if isinstance(row, list) else 0)
+    record = {}
+    for index in range(width):
+        key = headers[index] if index < len(headers) \
+            else "col%d" % index
+        record[key] = row[index] \
+            if isinstance(row, list) and index < len(row) else ""
+    return record
+
+
+def build_series_block(state, payload):
+    """Per-card series context injected into the agent batch entry.
+
+    Small by design: the matched row + headers travel always; the full
+    table ONLY when no row matched.
+    """
+    table = state.get("table") if isinstance(state, dict) else None
+    if not isinstance(table, dict):
+        table = {}
+    headers = list(table.get("headers") or [])
+    rows = list(table.get("rows") or [])
+    try:
+        key_col = int(state.get("key_col", 0))
+    except (TypeError, ValueError):
+        key_col = 0
+    if key_col < 0 or (headers and key_col >= len(headers)):
+        key_col = 0
+    matched = match_series_row(state, payload)
+    block = {
+        "parent_id": state.get("parent_id"),
+        "all_headers": headers,
+        "key_col": key_col,
+        "key_col_label": headers[key_col]
+        if 0 <= key_col < len(headers) else "",
+        "matched_row_index": matched,
+        "reference": reference_excerpt(state),
+    }
+    if matched is not None and 0 <= matched < len(rows):
+        block["matched_row"] = _row_as_dict(headers, rows[matched])
+    else:
+        block["matched_row"] = None
+        block["table"] = [_row_as_dict(headers, row) for row in rows]
+    return block
+
+
+def _has_proposal_value(value):
+    """Non-empty agent value (mirrors the validator's empty-value drop)."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict)):
+        return len(value) > 0
+    return True
 
 
 def default_runner(prompt_file):
@@ -733,6 +1139,16 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 outcomes[rid]["error"] = ("agent items for %s are not "
                                           "a list" % rid)
                 continue
+            # Series targets: values drafted by analogy with the owner's
+            # table/reference are stamped BEFORE validation so the
+            # validator can relax the missing-source rule for them
+            # (every other rule still applies).
+            if isinstance(item, dict) and isinstance(item.get("series"),
+                                                       dict):
+                for entry in raw_items:
+                    if isinstance(entry, dict) and _has_proposal_value(
+                            entry.get("value")):
+                        entry["series_transferred"] = True
             # Validate BEFORE writing: locked stripped, bad items forced
             # into needs_manual_review, empty values dropped.
             report = validate_fill_plan({"items": raw_items},
@@ -834,8 +1250,46 @@ def run_once(runner=default_runner):
         print("executor: no pending requests in %s" % REQUEST_DIR, flush=True)
         return summary
     started = time.monotonic()
+    # Series pre-pass: parent snapshots store SERIES CONTEXT (then run
+    # normally); the first child of a stored parent is the REFERENCE
+    # sample (stored, marked done, never sent to the agent); later
+    # children are FILL TARGETS (series block attached for the batch).
+    series_states = load_all_series_states()
+    live = []
+    for item in pending:
+        payload = item.get("payload", {}) \
+            if isinstance(item, dict) else {}
+        rid = item.get("request_id", "") \
+            if isinstance(item, dict) else ""
+        state = store_parent_series(payload, rid)
+        if state is not None:
+            series_states[str(state["parent_id"])] = state
+            live.append(item)
+            continue
+        parent_id = series_parent_id(payload)
+        known = series_states.get(str(parent_id)) \
+            if parent_id else None
+        if parent_id and known is not None:
+            if not isinstance(known.get("reference"), dict):
+                if profiles:
+                    slug = resolve_category(payload, registry, CATEGORY)
+                    if slug not in profiles:
+                        print("executor: WARNING resolved category %s "
+                              "has no profile file, using fallback %s"
+                              % (slug, CATEGORY), flush=True)
+                        slug = CATEGORY
+                    profile = profiles.get(slug, fallback_profile)
+                else:
+                    slug, profile = CATEGORY, fallback_profile
+                store_series_reference(known, payload, rid, profile, slug)
+                summary["done"] += 1
+                continue
+            item["series"] = build_series_block(known, payload)
+            live.append(item)
+            continue
+        live.append(item)
     if profiles:
-        jobs = _plan_category_jobs(pending, registry, profiles,
+        jobs = _plan_category_jobs(live, registry, profiles,
                                    fallback_profile)
     else:
         try:
@@ -847,8 +1301,8 @@ def run_once(runner=default_runner):
             return {"pending": 0, "done": 0, "errors": 0, "invocations": 0,
                     "elapsed_s": 0.0, "fatal": str(exc)}
         jobs = [(CATEGORY, profile,
-                 pending[i:i + BATCH_SIZE])
-                for i in range(0, len(pending), BATCH_SIZE)]
+                 live[i:i + BATCH_SIZE])
+                for i in range(0, len(live), BATCH_SIZE)]
     for slug, profile, batch in jobs:
         outcomes = process_batch(batch, profile, runner, slug)
         # Actual `opencode run` calls: counted ONCE per batch (every
