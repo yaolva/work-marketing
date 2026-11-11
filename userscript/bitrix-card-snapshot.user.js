@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.18
+// @version      1.3.20
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,30 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.20 changelog (copy-from-reference fill): «Запомнить шаблон
+// описания» additionally harvests tpl.filled — every non-empty live field
+// of the reference card except locked/articul (PROP[104], NAME, CODE,
+// barcode, stock), NAME/DETAIL_TEXT(/_TYPE)/PREVIEW_TEXT, system/price/
+// stock/link-list fields (label denylist + CML2_|CAT_|OFFER_ names) and the
+// hard-banned 798/802/266 (owner rule) — capped at 60 entries. Fill no
+// longer renders series.common rows (harvest still stores them,
+// deprecated); instead each tpl.filled entry becomes a row only when the
+// same field on the mod is empty (pre-checked, live card label, existing
+// text/select/link writers). Old templates without tpl.filled show an
+// honest re-harvest hint. PROP[104] is never written in the master path.
+// v1.3.19 changelog (master-fill scope cut, owner hard rule): «Заполнить
+// как модификацию» no longer writes PROP[104] (articul — ALWAYS manual,
+// the v1.3.16 re-add is reversed), PROP[798] (clamp size legacy),
+// PROP[802] (legacy service flag) or PROP[266] (clamp type legacy). Per-mod
+// fill is now NAME (template) + DETAIL_TEXT (template + row) + common rows
+// ONLY for the remaining {32, 33, 47} entries where the parent/series
+// carries a value AND the mod's current value is empty; an already-filled
+// mod prop produces no row at all (no «уже заполнен» rows). Common-row
+// labels come from the LIVE card field (rowLabel of the resolved
+// input/select; the hardcoded def.label is only a fallback when the field
+// is absent). Template remember still READS PROP[104]/PROP[798] as size
+// anchors (v1.3.17 logic untouched) — reads only, never writes. PROP[104]
+// is never written in the master fill path (hard owner rule).
 // v1.3.18 changelog (empty common props never block): «Запомнить данные
 // серии» no longer errors on empty parent-common props — all 4 keys are
 // stored (empty ones as value:null) and the series saves whenever the
@@ -2372,36 +2396,173 @@
   // Reuses the Stage-5 overlay styling, verdict mapping and per-type writers
   // (applyOneField incl. the BXHtmlEditor path).
   // Automation scope (owner decision): NAME (from the ready-mod template,
-  // size substitution, pre-checked only when it differs), PROP[798] size,
-  // PROP[802] checkbox, DETAIL_TEXT, plus the parent-common series fields
-  // PROP[32] (brand), PROP[266] (clamp type), PROP[33] (unit), PROP[47]
-  // (material) — harvested from the parent card, offered on every mod fill.
-  // PROP[104] (articul) and the remaining linking (PROP[14], PROP[256])
-  // stay manual (104 went manual in v1.3.5).
+  // size substitution, pre-checked only when it differs) plus DETAIL_TEXT
+  // plus every filled field of the reference (template) card, copied into
+  // the mod's EMPTY fields only (v1.3.20 copy-from-reference; the old
+  // parent-common PROP[32]/[33]/[47] fill rows are gone).
+  // NEVER written in the master fill path (hard owner rule): PROP[104]
+  // (articul — always by hand), PROP[798], PROP[802], PROP[266].
+  // The remaining linking (PROP[14], PROP[256]) stays manual.
   // No apply_result is sent to the bridge (pilot stays local-only).
   // NEVER touched here: PROP[14], PROP[256], PROP[28]/[644].
 
   var MODM_PREFIX = 'bcf5modmaster:';
   // (d) Configurable-by-nature prop ids live here, not baked in below.
-  var MODM_FIELDS = { ARTICLE: '104', SIZE: '798', FLAG: '802',
-                      BRAND: '32', CLAMP_TYPE: '266', UNIT: '33',
+  var MODM_FIELDS = { ARTICLE: '104', SIZE: '798',
+                      BRAND: '32', UNIT: '33',
                       MATERIAL: '47' };
-  // NOTE (v1.3.5): ARTICLE stays defined but is no longer auto-filled —
-  // the owner writes PROP[104] by hand; series rows still carry .article
-  // (size picker labels + overlay headers use it).
+  // NOTE (v1.3.19, hard owner rule): ARTICLE/SIZE are READ-only anchors —
+  // PROP[104] is never written in the master fill path, PROP[798] is only
+  // read as a template size anchor (v1.3.17); series rows still carry .key
+  // (size picker + overlay headers use it). PROP[802]/PROP[266] have no
+  // keys here at all: never offered, never written.
   // v1.3.4 parent-common series fields: element-links (id-carrier input +
   // sibling name span) and plain selects, harvested from the parent card at
   // harvest time into series.common = { "<pid>": { value, text } }.
+  // v1.3.20: DEPRECATED as a fill source — fill no longer renders these
+  // rows (copy-from-reference via tpl.filled replaced them). The harvest
+  // itself is kept so old series records stay valid; do not extend.
   var MODM_COMMON_PROPS = [
     { pid: MODM_FIELDS.BRAND, kind: 'link',
-      label: 'Производитель (PROP[32])' },
-    { pid: MODM_FIELDS.CLAMP_TYPE, kind: 'select',
-      label: 'Тип хомута (PROP[266])' },
+      label: 'Бренд (PROP[32])' },
     { pid: MODM_FIELDS.UNIT, kind: 'select',
       label: 'Ед. измерения (PROP[33])' },
     { pid: MODM_FIELDS.MATERIAL, kind: 'link',
       label: 'Материал (PROP[47])' }
   ];
+  // v1.3.20 copy-from-reference: which live fields of the reference card
+  // may be copied into empty mod fields. Hard-excluded prop ids — never
+  // copied even when filled on the reference (owner rule: articul is
+  // always by hand; 798/802/266 are clamp legacy).
+  var MODM_TPL_BANNED_PIDS = { '104': true, '798': true,
+                              '802': true, '266': true };
+  // Exact field names owned by the template builders, never copied.
+  var MODM_TPL_BANNED_NAMES = { 'NAME': true, 'DETAIL_TEXT': true,
+    'DETAIL_TEXT_TYPE': true, 'PREVIEW_TEXT': true };
+  // CATALOG-level field name prefixes (the CATALOG «Единица измерения»
+  // field lives here — excluded; the PROP[33] «Ед. измерения» product
+  // property has a PROP[33][…] name and stays allowed).
+  var MODM_TPL_CATALOG_NAME_RE = /^(CML2_|CAT_|OFFER_)/;
+  // System-field label denylist (normalized: lowercase, single spaces;
+  // substring match). Price/stock/warehouse/SEO/link-list/service fields.
+  var MODM_TPL_DENY_LABELS = [
+    'цен', 'валют', 'ндс', 'закупочн', 'старая цена', 'базовая цена',
+    'остаток', 'количеств', 'в наличии', 'наличие', 'штрих', 'статус',
+    'склад', 'размещ', 'сортировк', 'внешн код', 'символ. код',
+    'вес (грамм)', 'коэффициент', 'единица измерения',
+    'аналоги', 'сопутств', 'видео', 'набор', 'фасовка', 'кратность'
+  ];
+  // v1.3.20 harvest caps: entries per template, value chars, label chars.
+  var MODM_TPL_MAX_FIELDS = 60;
+  var MODM_TPL_MAX_VALUE_LEN = 500;
+  var MODM_TPL_MAX_LABEL_LEN = 200;
+
+  function modmNormLabel(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function modmTplPropPid(name) {
+    var m = /^PROP\[(\d+)\]/.exec(String(name || ''));
+    return m ? m[1] : null;
+  }
+
+  // Single exclusion predicate shared by harvest and fill rendering —
+  // a field excluded here never appears in a fill plan.
+  function modmIsTplEntryExcluded(name, label) {
+    var nm = String(name || '');
+    if (!nm || MODM_TPL_BANNED_NAMES[nm]) { return true; }
+    var pid = modmTplPropPid(nm);
+    if (pid && MODM_TPL_BANNED_PIDS[pid]) { return true; }
+    if (MODM_TPL_CATALOG_NAME_RE.test(nm)) { return true; }
+    if (isLocked(nm, label || '')) { return true; }
+    var norm = modmNormLabel(label || '');
+    if (!norm) { return false; }
+    for (var i = 0; i < MODM_TPL_DENY_LABELS.length; i++) {
+      if (norm.indexOf(MODM_TPL_DENY_LABELS[i]) !== -1) { return true; }
+    }
+    return false;
+  }
+
+  function modmCapStr(s, maxLen) {
+    var t = String(s === null || s === undefined ? '' : s);
+    return t.length > maxLen ? t.slice(0, maxLen) : t;
+  }
+
+  // v1.3.20: harvest the reference card's filled live fields into
+  // tpl.filled — one entry per non-empty field that passes
+  // modmIsTplEntryExcluded. Reuses the snapshot() field patterns (name
+  // scan, isTemplateNode, rowLabel, hasSearchPopup, elementLinkDisplayText,
+  // snapshotTextareaValue). Shapes mirror what the fill builders need:
+  // text {name,label,type,value}, select {+options}, link {+display},
+  // textarea {name,label,type,value}.
+  function modmHarvestFilled() {
+    var out = [];
+    var seen = {};
+    var form = null;
+    try {
+      form = document.querySelector('form[name^="form_element_"]') || document;
+    } catch (e) { form = document; }
+    var els = null;
+    try { els = form.querySelectorAll('input, select, textarea'); }
+    catch (e2) { return out; }
+    for (var i = 0; i < els.length; i++) {
+      if (out.length >= MODM_TPL_MAX_FIELDS) { break; }
+      var el = els[i];
+      var name = el.getAttribute('name') || '';
+      if (!name || seen[name]) { continue; }
+      if (isTemplateNode(el)) { continue; }
+      if (name === 'bxu_files[]') { continue; }
+      var tag = (el.tagName || '').toLowerCase();
+      if (tag === 'input') {
+        var itype = String(el.type || 'text').toLowerCase();
+        if (itype === 'button' || itype === 'submit' || itype === 'reset' ||
+            itype === 'image' || itype === 'hidden' || itype === 'checkbox' ||
+            itype === 'radio' || itype === 'file') { continue; }
+      }
+      if (modmIsTplEntryExcluded(name, rowLabel(el))) { continue; }
+      var label = modmCapStr(rowLabel(el), MODM_TPL_MAX_LABEL_LEN);
+      if (tag === 'select') {
+        var opts = [];
+        var picked = [];
+        try {
+          var rawOpts = el.querySelectorAll('option');
+          for (var o = 0; o < rawOpts.length; o++) {
+            opts.push({ value: rawOpts[o].value,
+                        text: (rawOpts[o].textContent || '').trim() });
+            if (rawOpts[o].selected &&
+                String(rawOpts[o].value || '') !== '') {
+              picked.push(String(rawOpts[o].value));
+            }
+          }
+        } catch (e3) { /* opts/picked stay as-is */ }
+        if (!picked.length) { continue; }
+        seen[name] = true;
+        out.push({ name: name, label: label, type: 'select',
+                   value: el.multiple ? picked : picked[0],
+                   options: opts });
+      } else if (tag === 'textarea') {
+        var tv = modmCapStr(snapshotTextareaValue(el, name),
+                            MODM_TPL_MAX_VALUE_LEN);
+        if (!tv.trim()) { continue; }
+        seen[name] = true;
+        out.push({ name: name, label: label, type: 'textarea', value: tv });
+      } else {
+        var raw = modmCapStr(el.value, MODM_TPL_MAX_VALUE_LEN);
+        if (!raw.trim()) { continue; }
+        seen[name] = true;
+        if (hasSearchPopup(el)) {
+          out.push({ name: name, label: label, type: 'link', value: raw.trim(),
+                     display: modmCapStr(elementLinkDisplayText(el),
+                                        MODM_TPL_MAX_LABEL_LEN) });
+        } else {
+          out.push({ name: name, label: label, type: 'text',
+                     value: raw.trim() });
+        }
+      }
+    }
+    return out;
+  }
   // Article-cell rule (article COLUMN only — header-mapped, no other column
   // is validated against this). The raw cell text is normalized FIRST —
   // modmNormArticle strips ALL whitespace (spaces/nbsp/tabs), so '512 12'
@@ -2526,7 +2687,7 @@
     return String(nr.key || '');
   }
 
-  // v1.3.16: size value for PROP[798]/NAME/{SIZE}: the cell of the column
+  // v1.3.16: size value for NAME/{SIZE} + DETAIL_TEXT: the cell of the column
   // whose normalized header contains 'размер' (but not 'inch', so a
   // 'Размер(inch)' column never wins), else the key itself. Returns
   // { value, from } where from is the winning header (null = key fallback).
@@ -3018,12 +3179,13 @@
     return vals;
   }
 
-  // v1.3.4: harvest the 4 parent-common fields from the LIVE parent card.
-  // Element-links (32/47): id-carrier input via modmPropInput + sibling
-  // name span via elementLinkDisplayText. Selects (266/33): selected
-  // option value(s) + text via modmPropSelect. An empty parent prop stores
-  // value:null (harvest still succeeds); the caller surfaces one amber
-  // per-prop line per missing entry.
+  // v1.3.4: harvest the parent-common fields from the LIVE parent card.
+  // v1.3.20: DEPRECATED as a fill source (fill renders tpl.filled now,
+  // not series.common) — kept only so the series record shape stays
+  // valid for old memories; do not extend. Element-links (32/47):
+  // id-carrier input via modmPropInput + sibling name span via
+  // elementLinkDisplayText. Selects (33): selected option value(s) + text
+  // via modmPropSelect. An empty parent prop stores value:null.
   function modmHarvestCommon() {
     var common = {};
     var missing = [];
@@ -3069,27 +3231,6 @@
       if (value === null) { missing.push(def); }
     }
     return { common: common, missing: missing };
-  }
-
-  // v1.3.18: one-line summary of the 4 parent-common props for the
-  // remember-series success message. Filled props get a '✓', empty parent
-  // props are listed as skipped — never an error, the series is stored
-  // either way (empty ones as value:null). Returns '' when none skipped.
-  function modmCommonSummary(missing) {
-    if (!missing || !missing.length) { return ''; }
-    var skipped = {};
-    for (var i = 0; i < missing.length; i++) {
-      if (missing[i] && missing[i].pid) { skipped[missing[i].pid] = true; }
-    }
-    var bits = MODM_COMMON_PROPS.map(function (def) {
-      var short = String(def.label || '')
-        .replace(/\s*\(PROP\[\d+\]\)\s*$/, '');
-      if (!short) { short = 'PROP[' + def.pid + ']'; }
-      return skipped[def.pid]
-        ? short + ' — не заполнено у родителя (пропущено)'
-        : short + ' ✓';
-    });
-    return 'Общие поля: ' + bits.join(', ') + '.';
   }
 
   function modmDetailTextarea() {
@@ -3293,7 +3434,7 @@
         '<input type="button" id="bcf5mm-remember-series" value="Запомнить данные серии" ' +
         'title="На карточке РОДИТЕЛЯ: читает ID, NAME и таблицу размеров из DETAIL_TEXT"> ' +
         '<input type="button" id="bcf5mm-remember-tpl" value="Запомнить шаблон описания" ' +
-        'title="На ГОТОВОЙ модификации: читает DETAIL_TEXT, NAME, PROP[14] и PROP[798]">' +
+        'title="На ГОТОВОЙ модификации: читает DETAIL_TEXT, NAME и заполненные поля образца (PROP[14] и PROP[798] — только привязка размера)"> ' +
         '</div>' +
         '<div style="margin-bottom:6px;"><label>Размер для заполнения: ' +
         '<select id="bcf5mm-size" style="max-width:230px;"></select></label><br>' +
@@ -3417,16 +3558,10 @@
       warn('mod-master: series stored with skipped rows: ' +
         JSON.stringify(parsed.skippedDetails));
     }
-    // v1.3.18: empty parent-common props never block the save — all 4
-    // keys are already stored above (empty ones as value:null); the
-    // success message only lists which fields were skipped.
-    var commonLine = modmCommonSummary(commonRes.missing);
-    if (commonLine) {
-      msg += ' ' + commonLine;
-      warn('mod-master: series stored with empty parent-common props: ' +
-        commonRes.missing.map(function (d) { return d.pid; }).join(','));
-    }
-    var hasWarn = !!parsed.skipped || !!commonRes.missing.length;
+    // v1.3.20: series.common is still harvested above (deprecated, kept
+    // for old-memory shape) but no longer reported — the table/key report
+    // is the success message.
+    var hasWarn = !!parsed.skipped;
     modmStatus(msg, hasWarn ? 'warn' : false);
     toast(msg, hasWarn ? 'warn' : false);
     log('mod-master: series stored for parent ' + parentId + ': ' +
@@ -3486,7 +3621,7 @@
         } else {
           modmSet('last', { parentId: parentId });
           try { modmRefreshInfo(); } catch (e) {}
-          modmStatus('PROP[798] пуст, строка таблицы по артикулу/названию не опознана — выберите строку таблицы для этой модификации в списке «Размер для заполнения» и нажмите «Запомнить шаблон описания» ещё раз.', true);
+          modmStatus('Размер не заполнен, строка таблицы по артикулу/названию не опознана — выберите строку таблицы для этой модификации в списке «Размер для заполнения» и нажмите «Запомнить шаблон описания» ещё раз.', true);
           warn('mod-master: template needs a row pick (parent ' + parentId + ').');
           return;
         }
@@ -3584,6 +3719,10 @@
     }
     if (nameTemplate) { tpl.nameTemplate = nameTemplate; }
     if (inchTokenRaw) { tpl.inchToken = inchTokenRaw; }
+    // v1.3.20: copy-from-reference — harvest this (reference) card's
+    // filled live fields now, while they are visible. [] when nothing
+    // qualifies (fill then copies only NAME + description, honestly).
+    tpl.filled = modmHarvestFilled();
     if (!modmSet(modmTemplateKey(parentId), tpl)) {
       modmStatus('Не удалось записать в localStorage (см. консоль).', true);
       return;
@@ -3610,6 +3749,10 @@
         ' for parent ' + parentId + '.');
     }
     msg += '.';
+    msg += ' Полей с образца: ' + tpl.filled.length + '.';
+    if (!tpl.filled.length) {
+      msg += ' Заполненных полей на карточке нет — копироваться будут только название и описание.';
+    }
     if (sizeMissing) {
       msg += ' размер не найден в названии — шаблон названия не записан.';
       warn('mod-master: template stored with sizeMissing (NAME lacks "' +
@@ -3618,7 +3761,8 @@
     modmStatus(msg, sizeMissing ? 'warn' : false);
     toast(msg, false);
     log('mod-master: template stored for parent ' + parentId + ' (size ' +
-      templateSizeD + (sizeMissing ? ', sizeMissing' : '') + ').');
+      templateSizeD + (sizeMissing ? ', sizeMissing' : '') +
+      ', filled ' + tpl.filled.length + ').');
   }
 
   // ---- Action 3: fill current card as a modification ----
@@ -3878,94 +4022,135 @@
     } catch (e) {}
   }
 
-  // v1.3.4 parent-common rows: ALWAYS offered (the owner can uncheck),
-  // pre-checked only when the mod's current value is actually empty; a mod
-  // that already carries a value gets checked=false plus an honest «уже
-  // заполнен» note. Element-links ride the EXISTING shared layout-(b)
-  // path: the live fieldId (PROP[32][n0] on empty cards) plus an item
-  // shaped exactly for elementLinkIdFor — singular value_id key (first in
-  // its key list), value=[display text], options=[{value:id, text}] — with
-  // the 'linked/search' snap note so isElementLinkWidget routes there;
-  // a card where the layout detection finds no carrier ends in apply-time
-  // manual («заполните вручную (значение: …)»). Selects ride applySelect
-  // with item {value, options:[{value, text}]}; default-select honesty is
-  // untouched (no invented defaults, '' never proposed).
-  function modmBuildCommonRows(st) {
+  // v1.3.20 copy-from-reference rows: for EACH tpl.filled entry, find the
+  // SAME field on the current card (by name attr) — a non-empty current
+  // value skips the row entirely (already filled); an empty one emits a
+  // pre-checked row in the existing per-type apply shapes (text / select
+  // with options / element-link via the shared layout-(b) path with the
+  // 'linked/search' snap note). Labels come from the LIVE card field; the
+  // stored reference label is only a fallback. Excluded/locked fields
+  // never produce rows (defense in depth — harvest already filters them).
+  // Old templates without tpl.filled yield no rows and set
+  // rows.tplFilledMissing (honest re-harvest hint); tpl.filled: [] sets
+  // rows.tplFilledEmpty instead.
+  function modmBuildCopiedRows(tpl) {
     var rows = [];
-    var common = (st && st.series && st.series.common) || null;
-    if (!common) { return rows; } // pre-v1.3.4 memory: nothing to offer
-    for (var i = 0; i < MODM_COMMON_PROPS.length; i++) {
-      var def = MODM_COMMON_PROPS[i];
-      var stored = common[def.pid] || null;
-      var val = stored ? stored.value : null;
-      var isArr = Object.prototype.toString.call(val) === '[object Array]';
-      var hasValue = !(val === null || val === undefined ||
-        (isArr && !val.length) || (!isArr && String(val) === ''));
-      if (!hasValue) {
-        var liveName = 'PROP[' + def.pid + ']';
+    var filled = tpl ? tpl.filled : null;
+    if (Object.prototype.toString.call(filled) !== '[object Array]') {
+      rows.tplFilledMissing = true;
+      return rows; // pre-v1.3.20 template: nothing to copy
+    }
+    if (!filled.length) {
+      rows.tplFilledEmpty = true;
+      return rows;
+    }
+    for (var i = 0; i < filled.length; i++) {
+      var e = filled[i];
+      if (!e || typeof e !== 'object' || !e.name) { continue; }
+      if (modmIsTplEntryExcluded(e.name, e.label)) { continue; }
+      var els = findFieldElements(e.name);
+      var sel = null;
+      var ta = null;
+      var inp = null;
+      for (var k = 0; k < els.length; k++) {
+        var cand = els[k];
+        var ctag = (cand.tagName || '').toLowerCase();
+        if (ctag === 'select') { if (!sel) { sel = cand; } }
+        else if (ctag === 'textarea') { if (!ta) { ta = cand; } }
+        else if (ctag === 'input') {
+          var ct = String(cand.type || 'text').toLowerCase();
+          if (ct === 'hidden' || ct === 'checkbox' || ct === 'radio' ||
+              ct === 'file' || ct === 'button' || ct === 'submit' ||
+              ct === 'reset' || ct === 'image') { continue; }
+          if (!inp) { inp = cand; }
+        }
+      }
+      if (sel) {
+        var curVals = modmSelectValues(sel);
+        if (curVals.length > 0) { continue; } // already filled
+        var liveLabel = rowLabel(sel) || String(e.label || e.name);
+        var liveOpts = null;
+        try { liveOpts = selectInfo(sel).options; } catch (ex) {}
+        var itemOpts = (e.options &&
+          Object.prototype.toString.call(e.options) === '[object Array]' &&
+          e.options.length) ? e.options : (liveOpts || []);
         rows.push({
-          noSeriesValue: true,
           missingEl: false,
-          item: { field_id: liveName, label: def.label, value: '',
-                  confidence: 0, needs_manual_review: true,
-                  note: 'в карточке родителя не заполнено — ' +
-                    'заполните родителя и перезапишите серию' },
-          snapField: { field_id: liveName, label: def.label,
-                       type: def.kind === 'select' ? 'select' : 'text',
+          item: { field_id: e.name, label: liveLabel,
+                  value: e.value, options: itemOpts,
+                  confidence: 1, needs_manual_review: false, note: '' },
+          snapField: { field_id: e.name, label: liveLabel, type: 'select',
+                       value: (sel.multiple ? curVals : ''),
+                       options: itemOpts }
+        });
+      } else if (ta) {
+        var curText = '';
+        try { curText = snapshotTextareaValue(ta, e.name) || ''; }
+        catch (ex2) { curText = ta.value || ''; }
+        if (String(curText).trim() !== '') { continue; } // already filled
+        var taLabel = rowLabel(ta) || String(e.label || e.name);
+        rows.push({
+          missingEl: false,
+          item: { field_id: e.name, label: taLabel,
+                  value: String(e.value === null || e.value === undefined
+                    ? '' : e.value),
+                  confidence: 1, needs_manual_review: false, note: '' },
+          snapField: { field_id: e.name, label: taLabel, type: 'textarea',
                        value: '' }
         });
-        continue;
-      }
-      var ids = asArray(val).map(function (v) { return String(v); });
-      var texts = asArray(stored.text);
-      var opts = [];
-      for (var o = 0; o < ids.length; o++) {
-        var ot = texts[o] === undefined
-          ? (texts[0] === undefined ? '' : texts[0]) : texts[o];
-        opts.push({ value: ids[o], text: String(ot || '') });
-      }
-      if (def.kind === 'link') {
-        var inp = modmPropInput(def.pid, 'text');
-        var fid = inp ? (inp.getAttribute('name') || ('PROP[' + def.pid + ']'))
-                      : ('PROP[' + def.pid + ']');
-        var curId = inp ? String(inp.value || '').trim() : '';
-        var filled = !!inp && NUMERIC_ID_RE.test(curId) && curId !== '0';
-        rows.push({
-          missingEl: !inp,
-          alreadyFilled: filled,
-          item: { field_id: fid, label: def.label,
-                  value: [String(stored.text === undefined ||
-                    Object.prototype.toString.call(stored.text) === '[object Array]' ?
-                    (texts[0] || '') : stored.text || '')],
-                  value_id: ids[0], valueIds: ids,
-                  options: opts,
-                  confidence: 1, needs_manual_review: !inp,
-                  note: !inp ? ('строка PROP[' + def.pid + '] не найдена в форме')
-                        : (filled ? 'уже заполнен — галочку ставить не обязательно' : '') },
-          snapField: { field_id: fid, label: def.label, type: 'text',
-                       value: curId,
-                       note: 'linked/search (popup "..." button sibling)',
-                       display_value: inp ? elementLinkDisplayText(inp) : '',
-                       options: opts }
-        });
+      } else if (inp) {
+        var inpLabel = rowLabel(inp) || String(e.label || e.name);
+        var curRaw = String(inp.value || '').trim();
+        if (String(e.type || 'text') === 'link') {
+          // Link reference: filled = any id present ('0'/empty = empty).
+          if (curRaw !== '' && curRaw !== '0') { continue; }
+          var dispText = String(e.display || e.value || '');
+          var linkId = (NUMERIC_ID_RE.test(String(e.value || '')) &&
+            String(e.value) !== '0') ? String(e.value) : null;
+          var linkOpts = [{ value: linkId || String(e.value || ''),
+                            text: dispText }];
+          rows.push({
+            missingEl: false,
+            item: { field_id: e.name, label: inpLabel, value: [dispText],
+                    value_id: linkId, valueIds: linkId ? [linkId] : [],
+                    options: linkOpts,
+                    confidence: linkId ? 1 : 0,
+                    needs_manual_review: !linkId,
+                    note: linkId ? ''
+                      : 'нет id справочника — заполните вручную (значение: ' +
+                        dispText + ')' },
+            snapField: { field_id: e.name, label: inpLabel, type: 'text',
+                         value: curRaw,
+                         note: 'linked/search (popup "..." button sibling)',
+                         display_value: elementLinkDisplayText(inp),
+                         options: linkOpts }
+          });
+        } else {
+          if (curRaw !== '') { continue; } // already filled
+          rows.push({
+            missingEl: false,
+            item: { field_id: e.name, label: inpLabel,
+                    value: String(e.value === null || e.value === undefined
+                      ? '' : e.value),
+                    confidence: 1, needs_manual_review: false, note: '' },
+            snapField: { field_id: e.name, label: inpLabel, type: 'text',
+                         value: curRaw }
+          });
+        }
       } else {
-        var sel = modmPropSelect(def.pid);
-        var fid2 = sel ? (sel.getAttribute('name') || ('PROP[' + def.pid + '][]'))
-                       : ('PROP[' + def.pid + '][]');
-        var cur = sel ? modmSelectValues(sel) : [];
-        var filled2 = !!sel && cur.length > 0;
+        // Named nowhere on this card — honest manual row, never blocking.
+        var missLabel = String(e.label || e.name);
+        var missVal = Object.prototype.toString.call(e.value) === '[object Array]'
+          ? e.value.join(', ') : String(e.value === null ||
+            e.value === undefined ? '' : e.value);
         rows.push({
-          missingEl: !sel,
-          alreadyFilled: filled2,
-          item: { field_id: fid2, label: def.label,
-                  value: isArr ? ids : ids[0],
-                  options: opts,
-                  confidence: 1, needs_manual_review: !sel,
-                  note: !sel ? ('строка PROP[' + def.pid + '] не найдена в форме')
-                        : (filled2 ? 'уже заполнен — галочку ставить не обязательно' : '') },
-          snapField: { field_id: fid2, label: def.label, type: 'select',
-                       value: sel ? (sel.multiple ? cur : (cur[0] || '')) : '',
-                       options: opts }
+          missingEl: true,
+          item: { field_id: e.name, label: missLabel, value: missVal,
+                  confidence: 0, needs_manual_review: true,
+                  note: 'строка ' + e.name + ' не найдена в форме' },
+          snapField: { field_id: e.name, label: missLabel,
+                       type: String(e.type || 'text'), value: '',
+                       options: e.options || null }
         });
       }
     }
@@ -4030,7 +4215,6 @@
     // modmNormalizeRow, so every consumer below is column-agnostic.
     var nr = modmNormalizeRow(row) ||
       { key: '', cells: {}, keyLike: false, keyRaw: null, keyHeader: '' };
-    var keyDisplay = modmRowKeyDisplay(nr);
     var sizeInfo = modmRowSizeValue(nr);
     var sizeRaw = String(sizeInfo.value || '');
     var built = modmBuildDesc(st.tpl, nr);
@@ -4041,71 +4225,13 @@
     // of use so legacy memories stay safe without re-harvest. The stored
     // record itself is NOT rewritten here.
     var sizeD = modmNormSizeD(sizeRaw);
-    // v1.3.16: PROP[104] articul — offered again (the v1.3.5 manual-only
-    // rule is lifted), but ONLY when the key looks like a code. Other keys
-    // stay manual with an honest note.
-    var p104 = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
-    var fid104 = p104 ? p104.getAttribute('name') : 'PROP[' + MODM_FIELDS.ARTICLE + ']';
-    if (nr.keyLike && nr.key) {
-      var cur104 = p104 ? String(p104.value || '') : '';
-      var same104 = !!p104 && cur104.trim() !== '' &&
-        cur104.trim() === String(nr.key).trim();
-      rows.push({
-        missingEl: !p104,
-        alreadyFilled: same104,
-        item: { field_id: fid104,
-                label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])',
-                value: String(nr.key),
-                confidence: 1, needs_manual_review: !p104,
-                note: !p104 ? ('строка PROP[' + MODM_FIELDS.ARTICLE + '] не найдена в форме')
-                  : (same104 ? 'уже правильное' : '') },
-        snapField: { field_id: fid104,
-                     label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', type: 'text',
-                     value: p104 ? p104.value : '' }
-      });
-    } else {
-      rows.push({
-        missingEl: !p104,
-        item: { field_id: fid104,
-                label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', value: '',
-                confidence: 0, needs_manual_review: true,
-                note: 'ключ «' + keyDisplay + '» не похож на код — ' +
-                  'артикул заполните вручную' },
-        snapField: { field_id: fid104,
-                     label: 'Артикул (PROP[' + MODM_FIELDS.ARTICLE + '])', type: 'text',
-                     value: p104 ? p104.value : '' }
-      });
-    }
-    // PROP[798]: the «размер» column value, else the key itself — the
-    // choice is logged in the row note.
+    // v1.3.19: PROP[104]/PROP[798]/PROP[802] are never offered here
+    // (104: hard owner rule — always by hand; 798/802: legacy). No
+    // articul/size/flag rows; NAME is next. sizeNote still feeds the
+    // DETAIL_TEXT row note below.
     var sizeNote = sizeInfo.from
       ? ('из колонки «' + sizeInfo.from + '»')
       : 'колонки «размер» нет — взят ключ';
-    var p798 = modmPropInput(MODM_FIELDS.SIZE, 'text');
-    var fid798 = p798 ? p798.getAttribute('name') : 'PROP[' + MODM_FIELDS.SIZE + ']';
-    rows.push({
-      missingEl: !p798,
-      item: { field_id: fid798,
-              label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', value: sizeD,
-              confidence: 1, needs_manual_review: !p798,
-              note: p798 ? sizeNote : ('строка PROP[' + MODM_FIELDS.SIZE + '] не найдена в форме') },
-      snapField: { field_id: fid798,
-                   label: 'Min-Max диаметр зажима (PROP[' + MODM_FIELDS.SIZE + '])', type: 'text',
-                   value: p798 ? p798.value : '' }
-    });
-    // PROP[802] checkbox -> Y.
-    var p802 = modmPropInput(MODM_FIELDS.FLAG, 'checkbox');
-    var fid802 = p802 ? p802.getAttribute('name') : 'PROP[' + MODM_FIELDS.FLAG + ']';
-    rows.push({
-      missingEl: !p802,
-      item: { field_id: fid802,
-              label: 'Флажок модификации (PROP[' + MODM_FIELDS.FLAG + '])', value: 'Y',
-              confidence: 1, needs_manual_review: !p802,
-              note: p802 ? '' : 'строка PROP[' + MODM_FIELDS.FLAG + '] не найдена в форме' },
-      snapField: { field_id: fid802,
-                   label: 'Флажок модификации (PROP[' + MODM_FIELDS.FLAG + '])',
-                   type: 'checkbox', value: p802 ? !!p802.checked : false }
-    });
     // v1.3.6: NAME from the harvested template (size substitution). The row
     // carries lockExempt — NAME is LOCKED for the pipeline path, but the
     // mod-master fill is an explicit owner-scope action, so the lock gate is
@@ -4149,7 +4275,7 @@
           genName = genName.replace(artRe, rowArticle);
         } catch (e) { /* NAME stays as built */ }
       } else if (!tplArticle) {
-        articulNote = 'артикул шаблона не записан (PROP[104] был пуст) — ' +
+        articulNote = 'артикул шаблона не записан (поле артикула было пусто) — ' +
           'артикул в названии проверьте вручную';
       } else {
         articulNote = 'у выбранного размера нет артикула — ' +
@@ -4209,13 +4335,16 @@
                    type: 'textarea',
                    value: curDescLen ? '(заполнено, ' + curDescLen + ' симв.)' : '' }
     });
-    // v1.3.4: parent-common rows always join the plan (pre-checked only
-    // when the mod's current value is empty; «уже заполнен» rows and
-    // manual-review rows stay unchecked).
-    var commonRows = modmBuildCommonRows(st);
-    for (var c = 0; c < commonRows.length; c++) {
-      rows.push(commonRows[c]);
+    // v1.3.20: copied-from-reference rows join the plan — one per
+    // tpl.filled entry whose field is empty on this card (pre-checked);
+    // filled mod fields, excluded/locked fields produce no row at all.
+    // Old templates (no tpl.filled) flag rows.tplFilledMissing instead.
+    var copiedRows = modmBuildCopiedRows(st.tpl);
+    for (var c = 0; c < copiedRows.length; c++) {
+      rows.push(copiedRows[c]);
     }
+    if (copiedRows.tplFilledMissing) { rows.tplFilledMissing = true; }
+    if (copiedRows.tplFilledEmpty) { rows.tplFilledEmpty = true; }
     // Checkbox defaults: checked unless manual review is required.
     for (var k = 0; k < rows.length; k++) {
       rows[k].checked = !rows[k].item.needs_manual_review &&
@@ -4234,6 +4363,12 @@
     // row was built (see modmBuildRows); say so honestly instead.
     var NAME_MISSING_NOTE = 'название: в шаблоне нет настроенного названия — ' +
       'перезапишите „Запомнить шаблон“.';
+    // v1.3.20 guard: pre-1.3.20 templates carry no tpl.filled — no
+    // copied-from-reference rows were built; say so honestly instead.
+    var TPL_NOFILLED_NOTE = 'в шаблоне нет запомненных полей образца — ' +
+      'перезапомните шаблон на готовой модификации.';
+    var TPL_EMPTY_NOTE = 'на образце не было других заполненных полей — ' +
+      'копируются только название и описание.';
     var html = '';
     for (var r = 0; r < rows.length; r++) {
       var it = rows[r].item;
@@ -4272,6 +4407,15 @@
         '<span class="bcf5-badge bcf5-review">ручная проверка</span> ' +
         '<span class="bcf5-note">' + escHtml(NAME_MISSING_NOTE) + '</span></div>';
     }
+    if (rows.tplFilledMissing) {
+      html += '<div class="bcf5-row needs-manual">' +
+        '<span class="bcf5-badge bcf5-review">ручная проверка</span> ' +
+        '<span class="bcf5-note">' + escHtml(TPL_NOFILLED_NOTE) + '</span></div>';
+    }
+    if (rows.tplFilledEmpty) {
+      html += '<div class="bcf5-row needs-manual">' +
+        '<span class="bcf5-note">' + escHtml(TPL_EMPTY_NOTE) + '</span></div>';
+    }
     box.innerHTML = html;
     box.__bcf5rows = rows;
     box.__bcf5card = cardId;
@@ -4283,18 +4427,24 @@
     }
     // v1.3.6: NAME left the manual list (it is auto-filled when the template
     // carries it); the re-harvest note joins the status when it does not.
-    // v1.3.16: key wording follows the row (артикул/ключ); linking
-    // stays manual, articul is manual only for non-code keys.
+    // v1.3.19: articul is always manual (never in the fill plan); key
+    // wording follows the row (артикул/ключ) for the head line only.
     var statNr = modmNormalizeRow(row) || { key: '', cells: {} };
     var statSize = String(modmRowSizeValue(statNr).value || '');
     var statKeyWord = statNr.keyLike ? 'артикул' : 'ключ';
     var statusText = 'Модификация ' + statSize + ' (' + statKeyWord + ' ' +
       modmArticleDisplay(row) + '): отметьте нужные и нажмите «Применить отмеченные». ' +
-      (statNr.keyLike ? '' : 'Артикул — вручную (ключ не похож на код). ') +
-      'Остальные привязки (родитель и др.) — вручную. ' +
+      'Артикул и остальные привязки (родитель и др.) — вручную. ' +
+      'Поля с образца подставляются только в пустые поля. ' +
       'Скрипт никогда не нажимает «Сохранить».';
     if (rows.nameMissing) {
       statusText += ' ' + NAME_MISSING_NOTE;
+    }
+    if (rows.tplFilledMissing) {
+      statusText += ' ' + TPL_NOFILLED_NOTE;
+    }
+    if (rows.tplFilledEmpty) {
+      statusText += ' ' + TPL_EMPTY_NOTE;
     }
     overlayStatus(statusText, false);
     log('mod-master: preview rendered for key ' + modmArticleDisplay(row) +
@@ -4305,13 +4455,6 @@
     if (row.missingEl) {
       done({ status: 'manual',
              message: 'строка не найдена в форме — заполните вручную' });
-      return;
-    }
-    // v1.3.4: the series carries no value (the parent prop was empty at
-    // harvest) — nothing safe to write, honest manual.
-    if (row.noSeriesValue) {
-      done({ status: 'manual',
-             message: 'в серии нет значения (у родителя поле было пустым) — заполните вручную' });
       return;
     }
     // F5: even a checked box cannot override an unverified size swap.
