@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.29
+// @version      1.3.30
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,16 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.30 changelog (mod-master parent link copied when empty — v1.3.29
+// ban reverted per owner: she fills the parent id on the template mod
+// herself, fresh mod cards arrive with PROP[14] empty): PROP[14]
+// «Родительский элемент» is COPIED from the template card into EMPTY mod
+// fields again. MODM_TPL_BANNED_PIDS loses '14', so the entry is
+// harvested into tpl.filled and rendered as a fill row; a filled PROP[14]
+// is never overwritten (generic only-when-empty copied-rows rule), and
+// the existing link-type apply path carries the id (linked/search
+// display handling as for other link fields). Template remember still
+// READS the live PROP[14] field directly for parent resolution.
 // v1.3.29 changelog (mod-master parent link never proposed):
 // PROP[14] «Родительский элемент» is a system link (each mod already
 // points to its parent) and is NEVER proposed: MODM_TPL_BANNED_PIDS gains
@@ -2549,12 +2559,14 @@
   // the mod's EMPTY fields only (v1.3.20 copy-from-reference; the old
   // parent-common PROP[32]/[33]/[47] fill rows are gone).
   // NEVER written in the master fill path (hard owner rule): PROP[104]
-  // (articul — always by hand), PROP[798], PROP[802], PROP[266], PROP[14]
-  // («Родительский элемент» system link — each mod already points to its
-  // parent, never proposed, never overwritten).
+  // (articul — always by hand), PROP[798], PROP[802], PROP[266].
+  // PROP[14] («Родительский элемент») IS copied from the template card
+  // into EMPTY mod fields only (v1.3.30: v1.3.29 ban reverted — the owner
+  // fills the parent id on the template herself); a filled PROP[14] is
+  // never overwritten (generic only-when-empty copied-rows rule).
   // The remaining linking (PROP[256]) stays manual.
   // No apply_result is sent to the bridge (pilot stays local-only).
-  // NEVER touched here: PROP[14], PROP[256], PROP[28]/[644].
+  // NEVER touched here: PROP[256], PROP[28]/[644].
 
   var MODM_PREFIX = 'bcf5modmaster:';
   // (d) Configurable-by-nature prop ids live here, not baked in below.
@@ -2585,12 +2597,12 @@
   // copied even when filled on the reference (owner rule: articul is
   // always by hand; 798/802/266 are clamp legacy; v1.3.21: 555 «Код
   // товара для поиска» and 359 «Штрих код» are 1C/system codes — NEVER
-  // touched, like «Внешний код»; v1.3.29: 14 «Родительский элемент» is a
-  // system link — never proposed, never overwritten).
+  // touched, like «Внешний код»; v1.3.30: 14 «Родительский элемент» is
+  // copied again — the owner sets the parent id on the template, empty
+  // mod fields take it, filled ones are never overwritten).
   var MODM_TPL_BANNED_PIDS = { '104': true, '798': true,
                               '802': true, '266': true,
-                              '555': true, '359': true,
-                              '14': true };
+                              '555': true, '359': true };
   // Exact field names owned by the template builders, never copied.
   var MODM_TPL_BANNED_NAMES = { 'NAME': true, 'DETAIL_TEXT': true,
     'DETAIL_TEXT_TYPE': true, 'PREVIEW_TEXT': true };
