@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.30
+// @version      1.3.31
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,31 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.31 changelog (mod-master copied fields: variant characteristics
+// from the size-table columns): some card fields differ per modification
+// and their values live in the parent's size-table columns. For each
+// tpl.filled entry (text/link/textarea only — selects never map, they stay
+// plain verbatim copies) candidate columns are those where
+// modmValueScore(entry value, reference row cell) > 0 (numeric equality
+// after normalization, else canon-substring either way). Candidates rank by
+// label-overlap (modmHeaderScore of the entry label — strongest signal),
+// then uniqueness (columns matched by fewer other entries first), then
+// valueScore. One candidate -> MAPPED (overlap>0: tier A, pre-checked with
+// a «значение из колонки» note; else tier B, unchecked with a «похоже… —
+// проверь» note); several with a clear overlap lead (best>second, best>0)
+// -> mapped tier A; several with no lead -> NOT mapped (today's verbatim
+// copy, flagged manual with an ambiguity note — the reference value would
+// be wrong for this mod). No candidate -> today's verbatim copy (common
+// field). Mapped rows propose the TARGET row's raw cell verbatim through
+// the existing canonical-code field resolution; mapped link rows carry no
+// directory id, so they stay manual («id справочника подберите вручную»).
+// The reference row is the stored anchor, else the series row best
+// agreeing with the filled entries' own values
+// (modmResolveTableRefRowByValues over entry label/value pairs). Mapped
+// entries are listed in the preview status line («Характеристики из
+// таблицы», first 5 + '…'). All hard rules untouched (PROP[104]/555/359/
+// 798/802/266 bans, system labels, PROP[14] copy-when-empty, no-appends,
+// name-based swap).
 // v1.3.30 changelog (mod-master parent link copied when empty — v1.3.29
 // ban reverted per owner: she fills the parent id on the template mod
 // herself, fresh mod cards arrive with PROP[14] empty): PROP[14]
@@ -2603,6 +2628,11 @@
   var MODM_TPL_BANNED_PIDS = { '104': true, '798': true,
                               '802': true, '266': true,
                               '555': true, '359': true };
+  // v1.3.31: ambiguous column-mapping note (user-visible, Russian) — the
+  // entry value matches several table columns with no overlap lead, so the
+  // verbatim copy keeps the reference mod's value and must be checked.
+  var MODM_AMBIGUOUS_NOTE = 'значение совпадает с несколькими колонками ' +
+    'таблицы — проверь, чьё это значение';
   // Exact field names owned by the template builders, never copied.
   var MODM_TPL_BANNED_NAMES = { 'NAME': true, 'DETAIL_TEXT': true,
     'DETAIL_TEXT_TYPE': true, 'PREVIEW_TEXT': true };
@@ -5337,7 +5367,166 @@
     return sameLabel.length ? sameLabel : all;
   }
 
-  function modmBuildCopiedRows(tpl) {
+  // v1.3.31: match value of a tpl.filled entry for column inference —
+  // the display text for element-link entries (their value is a directory
+  // id, never a table value), the raw value otherwise. Array values (multi
+  // selects) collapse to the first element; selects never reach the
+  // inference, this is only defensive.
+  function modmFilledMatchValue(e) {
+    if (!e || typeof e !== 'object') { return ''; }
+    var v = (String(e.type || '') === 'link' && e.display) ? e.display : e.value;
+    if (Object.prototype.toString.call(v) === '[object Array]') {
+      v = v.length ? v[0] : '';
+    }
+    return String(v === null || v === undefined ? '' : v);
+  }
+
+  // Raw target-row cell for a mapped column header (verbatim, never
+  // converted). null when the header is absent from the target row (stale
+  // memory shape), '' when the cell itself is empty.
+  function modmMappedCellText(targetNr, header) {
+    var tc = (targetNr && targetNr.cells) || {};
+    if (!Object.prototype.hasOwnProperty.call(tc, header)) { return null; }
+    var c = tc[header];
+    return String(c === null || c === undefined ? '' : c);
+  }
+
+  // Tier note for a mapped row (user-visible, Russian).
+  function modmTierNote(hit) {
+    return hit.tier === 'A'
+      ? 'значение из колонки «' + hit.header + '»'
+      : 'похоже, значение из колонки «' + hit.header + '» — проверь';
+  }
+
+  // Force-manual flag with the ambiguity note (verbatim copy kept — the
+  // reference value may be wrong for this mod, the owner picks by eye).
+  function modmFlagAmbiguous(row) {
+    if (!row || !row.item) { return; }
+    row.item.needs_manual_review = true;
+    row.item.confidence = 0;
+    row.item.note = row.item.note
+      ? (row.item.note + ' ' + MODM_AMBIGUOUS_NOTE)
+      : MODM_AMBIGUOUS_NOTE;
+  }
+
+  // v1.3.31: variant characteristic fields — which tpl.filled entries take
+  // their value from a parent size-table column. Candidate columns for an
+  // entry (text/link/textarea only — selects never map) are those where
+  // modmValueScore(entry value, reference row cell) > 0; candidates rank by
+  // label-overlap (modmHeaderScore of the entry label, strongest signal),
+  // then uniqueness (columns matched by fewer other entries first), then
+  // valueScore. One candidate -> mapped (overlap>0: tier A, else tier B);
+  // several with a clear overlap lead (best>second, best>0) -> mapped tier
+  // A; several with no lead -> ambiguous (verbatim copy flagged manual by
+  // the caller). No candidate -> unmapped (common field, verbatim copy).
+  // The reference row is the stored anchor, else the series row best
+  // agreeing with the filled entries' own values
+  // (modmResolveTableRefRowByValues over entry label/value pairs).
+  // Returns { byIdx, ambiguous, lines } keyed by tpl.filled index; lines
+  // feeds the preview status line (one per mapped entry, in fill order).
+  function modmInferColumnMap(tpl, series) {
+    var res = { byIdx: {}, ambiguous: {}, lines: [] };
+    var filled = tpl ? tpl.filled : null;
+    if (Object.prototype.toString.call(filled) !== '[object Array]' ||
+        !filled.length) { return res; }
+    if (!series || !series.sizes || !series.sizes.length) { return res; }
+    var first = modmNormalizeRow(series.sizes[0]);
+    if (!first) { return res; }
+    var headers = [];
+    for (var h in first.cells) {
+      if (Object.prototype.hasOwnProperty.call(first.cells, h)) {
+        headers.push(h);
+      }
+    }
+    if (!headers.length) { return res; }
+    var elig = [];
+    var i;
+    for (i = 0; i < filled.length; i++) {
+      var e = filled[i];
+      if (!e || typeof e !== 'object' || !e.name) { continue; }
+      if (modmIsTplEntryExcluded(e.name, e.label)) { continue; }
+      var t = String(e.type || 'text');
+      if (t !== 'text' && t !== 'link' && t !== 'textarea') { continue; }
+      var v = modmFilledMatchValue(e);
+      if (!v.trim()) { continue; }
+      elig.push({ idx: i, label: String(e.label || e.name),
+                  labelHard: modmHardCanon(e.label || ''), val: v });
+    }
+    if (!elig.length) { return res; }
+    var tplRows = [];
+    for (i = 0; i < elig.length; i++) {
+      tplRows.push({ labelHard: elig[i].labelHard, value: elig[i].val });
+    }
+    var refNr = modmResolveAnchorRow(series, tpl) ||
+      modmResolveTableRefRowByValues(series, tplRows);
+    if (!refNr) { return res; }
+    var refCells = (refNr && refNr.cells) || {};
+    var model = modmDescColModel(headers);
+    var cands = [];
+    var ci, k;
+    for (i = 0; i < elig.length; i++) {
+      var list = [];
+      for (ci = 0; ci < headers.length; ci++) {
+        var rc = Object.prototype.hasOwnProperty.call(refCells, headers[ci])
+          ? String(refCells[headers[ci]]) : '';
+        var vs = modmValueScore(elig[i].val, rc);
+        if (!vs) { continue; }
+        var hs = modmHeaderScore(model.toks[ci], model.hard[ci],
+                                 elig[i].labelHard, model.isDist);
+        list.push({ col: ci, vs: vs, hs: hs, shared: 0 });
+      }
+      cands.push(list);
+    }
+    // Uniqueness: per candidate column, how many OTHER entries match it.
+    for (i = 0; i < elig.length; i++) {
+      for (k = 0; k < cands[i].length; k++) {
+        var col = cands[i][k].col;
+        var n = 0;
+        for (var j = 0; j < elig.length; j++) {
+          if (j === i) { continue; }
+          for (var q = 0; q < cands[j].length; q++) {
+            if (cands[j][q].col === col) { n++; break; }
+          }
+        }
+        cands[i][k].shared = n;
+      }
+      cands[i].sort(function (a, b) {
+        if (b.hs !== a.hs) { return b.hs - a.hs; }
+        if (a.shared !== b.shared) { return a.shared - b.shared; }
+        if (b.vs !== a.vs) { return b.vs - a.vs; }
+        return a.col - b.col;
+      });
+    }
+    for (i = 0; i < elig.length; i++) {
+      var L = cands[i];
+      if (!L.length) { continue; }
+      if (L.length === 1) {
+        var tier = L[0].hs > 0 ? 'A' : 'B';
+        res.byIdx[elig[i].idx] = { header: headers[L[0].col], tier: tier };
+        res.lines.push(elig[i].label + ' ← «' + headers[L[0].col] +
+          '» (tier ' + tier + ')');
+      } else if (L[0].hs > 0 && L[0].hs > L[1].hs) {
+        res.byIdx[elig[i].idx] = { header: headers[L[0].col], tier: 'A' };
+        res.lines.push(elig[i].label + ' ← «' + headers[L[0].col] +
+          '» (tier A)');
+      } else {
+        res.ambiguous[elig[i].idx] = true;
+      }
+    }
+    return res;
+  }
+
+  // v1.3.31: variant characteristic fields — colMap = modmInferColumnMap
+  // over tpl.filled (computed once per fill by modmBuildRows); targetNr is
+  // the NORMALIZED target series row. A mapped text/textarea row proposes
+  // the target row's raw cell verbatim (tier A pre-checked, tier B
+  // manual); a mapped link row proposes the cell as display text with no
+  // directory id (always manual — the id must be picked by hand); an
+  // ambiguous entry keeps today's verbatim copy but is flagged manual;
+  // selects never map. A mapped column whose target cell is empty falls
+  // back to the verbatim copy, flagged manual (the reference value may be
+  // wrong for this mod).
+  function modmBuildCopiedRows(tpl, targetNr, colMap) {
     var rows = [];
     var filled = tpl ? tpl.filled : null;
     if (Object.prototype.toString.call(filled) !== '[object Array]') {
@@ -5352,6 +5541,30 @@
       var e = filled[i];
       if (!e || typeof e !== 'object' || !e.name) { continue; }
       if (modmIsTplEntryExcluded(e.name, e.label)) { continue; }
+      // v1.3.31: column-mapping state for this entry (text/link/textarea
+      // only — selects never map). hit = { header, tier }; amb = value
+      // matches several columns with no overlap lead.
+      var eType31 = String(e.type || 'text');
+      var mappable31 = (eType31 === 'text' || eType31 === 'link' ||
+        eType31 === 'textarea');
+      var hit31 = (mappable31 && colMap && colMap.byIdx)
+        ? colMap.byIdx[i] : null;
+      var amb31 = !!((mappable31 && colMap && colMap.ambiguous) &&
+        colMap.ambiguous[i]);
+      var cell31 = null;
+      var cellEmpty31 = false;
+      if (hit31) {
+        if (!targetNr) { hit31 = null; }
+        else {
+          cell31 = modmMappedCellText(targetNr, hit31.header);
+          if (cell31 === null) { hit31 = null; }
+          else if (!cell31) { cellEmpty31 = true; }
+        }
+      }
+      var tierNote31 = hit31 ? modmTierNote(hit31) : '';
+      var emptyNote31 = (hit31 && cellEmpty31)
+        ? 'в строке размера колонка «' + hit31.header +
+          '» пуста — подставлено значение образца, проверь' : '';
       // v1.3.22: resolve by CANONICAL prop code — the stored name embeds
       // the reference element id and never matches this card verbatim.
       var canon = modmCanonFieldName(e.name);
@@ -5391,6 +5604,10 @@
                        value: (sel.multiple ? curVals : ''),
                        options: itemOpts }
         });
+        // v1.3.31: selects never map — a verbatim copy stays verbatim.
+        // (amb31 is only set for text/link/textarea entries whose live
+        // element happens to be a select; flag honestly, value unchanged.)
+        if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
       } else if (ta) {
         var curText = '';
         var taName = ta.getAttribute('name') || e.name;
@@ -5398,15 +5615,34 @@
         catch (ex2) { curText = ta.value || ''; }
         if (String(curText).trim() !== '') { continue; } // already filled
         var taLabel = rowLabel(ta) || String(e.label || e.name);
+        // v1.3.31: mapped textarea proposes the target row's cell verbatim
+        // (tier A pre-checked, tier B manual); empty target cell falls back
+        // to the verbatim copy, flagged manual.
+        var taVal = String(e.value === null || e.value === undefined
+          ? '' : e.value);
+        var taConf = 1;
+        var taManual = false;
+        var taNote = '';
+        if (hit31 && !cellEmpty31) {
+          taVal = cell31;
+          taConf = hit31.tier === 'A' ? 1 : 0;
+          taManual = hit31.tier !== 'A';
+          taNote = tierNote31;
+        } else if (hit31 && cellEmpty31) {
+          taConf = 0;
+          taManual = true;
+          taNote = emptyNote31;
+        }
         rows.push({
           missingEl: false,
           item: { field_id: taName, label: taLabel,
-                  value: String(e.value === null || e.value === undefined
-                    ? '' : e.value),
-                  confidence: 1, needs_manual_review: false, note: '' },
+                  value: taVal,
+                  confidence: taConf, needs_manual_review: taManual,
+                  note: taNote },
           snapField: { field_id: taName, label: taLabel, type: 'textarea',
                        value: '' }
         });
+        if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
       } else if (inp) {
         var inpLabel = rowLabel(inp) || String(e.label || e.name);
         var inpName = inp.getAttribute('name') || e.name;
@@ -5419,33 +5655,72 @@
             String(e.value) !== '0') ? String(e.value) : null;
           var linkOpts = [{ value: linkId || String(e.value || ''),
                             text: dispText }];
+          // v1.3.31: a mapped link proposes the target cell as display
+          // text with NO directory id — always manual (the id must be
+          // picked by hand); empty target cell keeps the verbatim copy,
+          // flagged manual.
+          var linkConf = linkId ? 1 : 0;
+          var linkManual = !linkId;
+          var linkNote = linkId ? ''
+            : 'нет id справочника — заполните вручную (значение: ' +
+              dispText + ')';
+          if (hit31 && !cellEmpty31) {
+            dispText = cell31;
+            linkId = null;
+            linkOpts = [{ value: '', text: cell31 }];
+            linkConf = 0;
+            linkManual = true;
+            linkNote = tierNote31 + ' — id справочника подберите вручную';
+          } else if (hit31 && cellEmpty31) {
+            linkConf = 0;
+            linkManual = true;
+            linkNote = linkNote ? (linkNote + ' ' + emptyNote31) : emptyNote31;
+          }
           rows.push({
             missingEl: false,
             item: { field_id: inpName, label: inpLabel, value: [dispText],
                     value_id: linkId, valueIds: linkId ? [linkId] : [],
                     options: linkOpts,
-                    confidence: linkId ? 1 : 0,
-                    needs_manual_review: !linkId,
-                    note: linkId ? ''
-                      : 'нет id справочника — заполните вручную (значение: ' +
-                        dispText + ')' },
+                    confidence: linkConf,
+                    needs_manual_review: linkManual,
+                    note: linkNote },
             snapField: { field_id: inpName, label: inpLabel, type: 'text',
                          value: curRaw,
                          note: 'linked/search (popup "..." button sibling)',
                          display_value: elementLinkDisplayText(inp),
                          options: linkOpts }
           });
+          if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
         } else {
           if (curRaw !== '') { continue; } // already filled
+          // v1.3.31: mapped text proposes the target row's cell verbatim
+          // (tier A pre-checked, tier B manual); empty target cell falls
+          // back to the verbatim copy, flagged manual.
+          var inpVal = String(e.value === null || e.value === undefined
+            ? '' : e.value);
+          var inpConf = 1;
+          var inpManual = false;
+          var inpNote = '';
+          if (hit31 && !cellEmpty31) {
+            inpVal = cell31;
+            inpConf = hit31.tier === 'A' ? 1 : 0;
+            inpManual = hit31.tier !== 'A';
+            inpNote = tierNote31;
+          } else if (hit31 && cellEmpty31) {
+            inpConf = 0;
+            inpManual = true;
+            inpNote = emptyNote31;
+          }
           rows.push({
             missingEl: false,
             item: { field_id: inpName, label: inpLabel,
-                    value: String(e.value === null || e.value === undefined
-                      ? '' : e.value),
-                    confidence: 1, needs_manual_review: false, note: '' },
+                    value: inpVal,
+                    confidence: inpConf, needs_manual_review: inpManual,
+                    note: inpNote },
             snapField: { field_id: inpName, label: inpLabel, type: 'text',
                          value: curRaw }
           });
+          if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
         }
       } else {
         // v1.3.22: canonical code matched nowhere on this card —
@@ -5454,15 +5729,25 @@
         var missVal = Object.prototype.toString.call(e.value) === '[object Array]'
           ? e.value.join(', ') : String(e.value === null ||
             e.value === undefined ? '' : e.value);
+        // v1.3.31: a mapped entry proposes the target cell even when the
+        // field is missing (the value is honest, the row stays manual).
+        var missNote = 'поле не найдено на этой карточке';
+        if (hit31 && !cellEmpty31) {
+          missVal = cell31;
+          missNote += ' (' + tierNote31 + ')';
+        } else if (hit31 && cellEmpty31) {
+          missNote += ' (' + emptyNote31 + ')';
+        }
         rows.push({
           missingEl: true,
           item: { field_id: e.name, label: missLabel, value: missVal,
                   confidence: 0, needs_manual_review: true,
-                  note: 'поле не найдено на этой карточке' },
+                  note: missNote },
           snapField: { field_id: e.name, label: missLabel,
                        type: String(e.type || 'text'), value: '',
                        options: e.options || null }
         });
+        if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
       }
     }
     return rows;
@@ -5697,7 +5982,13 @@
     // tpl.filled entry whose field is empty on this card (pre-checked);
     // filled mod fields, excluded/locked fields produce no row at all.
     // Old templates (no tpl.filled) flag rows.tplFilledMissing instead.
-    var copiedRows = modmBuildCopiedRows(st.tpl);
+    // v1.3.31: column inference runs ONCE per fill (not per entry) —
+    // variant characteristic fields take the target row's cell.
+    var colMap31 = modmInferColumnMap(st.tpl, st.series);
+    var copiedRows = modmBuildCopiedRows(st.tpl, nr, colMap31);
+    if (colMap31.lines.length) {
+      rows.tableMappedLines = colMap31.lines;
+    }
     for (var c = 0; c < copiedRows.length; c++) {
       rows.push(copiedRows[c]);
     }
@@ -5801,6 +6092,13 @@
       'Артикул и остальные привязки (родитель и др.) — вручную. ' +
       'Поля с образца подставляются только в пустые поля. ' +
       'Скрипт никогда не нажимает «Сохранить».';
+    // v1.3.31: mapped variant characteristics in the panel info line —
+    // one per mapped entry (fill order), first 5 + '…'.
+    if (rows.tableMappedLines && rows.tableMappedLines.length) {
+      var shownMap = rows.tableMappedLines.slice(0, 5).join('; ');
+      if (rows.tableMappedLines.length > 5) { shownMap += '; …'; }
+      statusText += ' Характеристики из таблицы: ' + shownMap + '.';
+    }
     if (rows.nameMissing) {
       statusText += ' ' + NAME_MISSING_NOTE;
     }
