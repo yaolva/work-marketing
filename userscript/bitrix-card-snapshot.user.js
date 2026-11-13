@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.31
+// @version      1.3.32
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,31 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.32 changelog (mod-master variant characteristics, owner re-spec):
+// two mapping rules. Rule 1 (designation, «Размер пластины»): an entry
+// whose label hard-canon holds «размерпластины» maps to the KEY column
+// REGARDLESS of field type (text AND select); the value is the LAST
+// whitespace-separated token of the row key raw value ('S20R-DCLNL 12'
+// -> '12'). Sanity: the reference row's last token vs the template value
+// (selects try the picked option text too) — agree -> tier A, mismatch ->
+// tier B with a note. A designation-mapped SELECT resolves the target
+// token to a live option by hard-canon (text or value); no option ->
+// tier B manual «в списке нет значения "<cell>"» (a non-option value is
+// never written — applySelect refuses it honestly). Rule 2 (generic):
+// a NON-select entry whose value matches EXACTLY ONE reference-row column
+// -> tier A even with zero label overlap (v1.3.31 gave tier B there);
+// several candidates keep the v1.3.31 rank (label-overlap, uniqueness,
+// valueScore): a clear overlap lead -> tier A, else ambiguous (verbatim
+// copy flagged manual). NAME fallback: a mapped entry whose TARGET cell
+// is empty takes the number from the live mod NAME «NхM» («20х200»:
+// «диаметр» -> first = 20, «длин» -> second = 200); no pattern ->
+// tier B manual. The name never overrides a non-empty cell. Common
+// fields (incl. all selects outside rule 1) still copy verbatim —
+// no new code. Panel line keeps the mapping report with the rule name
+// per entry («колонка …», «код обозначения (последний токен)»,
+// «из названия»). Legacy anchorless templates whose only entries are
+// designation ones resolve the reference row by the key's last token
+// (no value rows to agree on).
 // v1.3.31 changelog (mod-master copied fields: variant characteristics
 // from the size-table columns): some card fields differ per modification
 // and their values live in the parent's size-table columns. For each
@@ -2633,6 +2658,10 @@
   // verbatim copy keeps the reference mod's value and must be checked.
   var MODM_AMBIGUOUS_NOTE = 'значение совпадает с несколькими колонками ' +
     'таблицы — проверь, чьё это значение';
+  // v1.3.32: mapping rule names for the panel info line (user-visible,
+  // Russian) — one per mapped entry.
+  var MODM_DESIG_RULE_TEXT = 'код обозначения (последний токен)';
+  var MODM_NAME_RULE_TEXT = 'из названия';
   // Exact field names owned by the template builders, never copied.
   var MODM_TPL_BANNED_NAMES = { 'NAME': true, 'DETAIL_TEXT': true,
     'DETAIL_TEXT_TYPE': true, 'PREVIEW_TEXT': true };
@@ -5391,6 +5420,72 @@
     return String(c === null || c === undefined ? '' : c);
   }
 
+  // v1.3.32: last whitespace-separated token of a normalized row's key
+  // RAW value (keyRaw keeps the stored spacing: 'S20R-DCLNL 12' ->
+  // '12'); falls back to the normalized key when no raw form exists.
+  function modmDesigLastToken(nr) {
+    if (!nr) { return ''; }
+    var raw = nr.keyRaw ? String(nr.keyRaw) : String(nr.key || '');
+    var parts = raw.split(/\s+/);
+    for (var i = parts.length - 1; i >= 0; i--) {
+      if (parts[i]) { return parts[i]; }
+    }
+    return '';
+  }
+
+  // v1.3.32: visible text of the template's picked option (the select
+  // harvest stores the option VALUE; the designation sanity check tries
+  // the text too, so id-valued options still match by eye).
+  function modmTplSelectPickedText(e) {
+    if (!e || e.type !== 'select' || !e.options) { return ''; }
+    var opts = e.options;
+    if (Object.prototype.toString.call(opts) !== '[object Array]') { return ''; }
+    var v = e.value;
+    if (Object.prototype.toString.call(v) === '[object Array]') {
+      v = v.length ? v[0] : '';
+    }
+    v = String(v === null || v === undefined ? '' : v);
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i] && String(opts[i].value) === v) {
+        return String(opts[i].text || '');
+      }
+    }
+    return '';
+  }
+
+  // v1.3.32: resolve a mapped target cell to a live select option —
+  // hard-canon match of the cell against each option's text AND value
+  // (both sides canonized, so '12' meets '12' whatever the shape).
+  // Returns the option or null (the caller flags tier B manual then).
+  function modmResolveSelectOption(opts, cell) {
+    if (!opts || cell === null || cell === undefined) { return null; }
+    var want = modmHardCanon(cell);
+    if (!want) { return null; }
+    for (var i = 0; i < opts.length; i++) {
+      var o = opts[i] || {};
+      if (modmHardCanon(o.text || '') === want ||
+          modmHardCanon(o.value || '') === want) { return o; }
+    }
+    return null;
+  }
+
+  // v1.3.32: NAME fallback (items 1/7) — only when the mapped TARGET cell
+  // is empty. The live mod NAME carries «NхM» («20х200»): the FIRST number
+  // is the shank diameter, the SECOND the length. Returns the wanted
+  // number as a string, or '' when the label wants neither («длин» ->
+  // second, «диаметр» -> first) or the name holds no NхM pattern.
+  function modmNameFallbackNums(label, nameVal) {
+    var lab = modmNormLabel(label || '');
+    var want = -1;
+    if (lab.indexOf('диаметр') !== -1) { want = 0; }
+    else if (lab.indexOf('длин') !== -1) { want = 1; }
+    if (want < 0) { return ''; }
+    var m = /(\d+(?:[.,]\d+)?)\s*[хxXХ×]\s*(\d+(?:[.,]\d+)?)/
+      .exec(String(nameVal || ''));
+    if (!m) { return ''; }
+    return want === 0 ? m[1] : m[2];
+  }
+
   // Tier note for a mapped row (user-visible, Russian).
   function modmTierNote(hit) {
     return hit.tier === 'A'
@@ -5409,21 +5504,26 @@
       : MODM_AMBIGUOUS_NOTE;
   }
 
-  // v1.3.31: variant characteristic fields — which tpl.filled entries take
-  // their value from a parent size-table column. Candidate columns for an
-  // entry (text/link/textarea only — selects never map) are those where
-  // modmValueScore(entry value, reference row cell) > 0; candidates rank by
-  // label-overlap (modmHeaderScore of the entry label, strongest signal),
-  // then uniqueness (columns matched by fewer other entries first), then
-  // valueScore. One candidate -> mapped (overlap>0: tier A, else tier B);
-  // several with a clear overlap lead (best>second, best>0) -> mapped tier
-  // A; several with no lead -> ambiguous (verbatim copy flagged manual by
-  // the caller). No candidate -> unmapped (common field, verbatim copy).
-  // The reference row is the stored anchor, else the series row best
-  // agreeing with the filled entries' own values
-  // (modmResolveTableRefRowByValues over entry label/value pairs).
-  // Returns { byIdx, ambiguous, lines } keyed by tpl.filled index; lines
-  // feeds the preview status line (one per mapped entry, in fill order).
+  // v1.3.32: variant characteristic fields — two mapping rules over
+  // tpl.filled. Rule 1 (designation): an entry whose label hard-canon
+  // holds «размерпластины» maps to the KEY column REGARDLESS of field
+  // type (text AND select); the value is the last token of the row key
+  // (modmDesigLastToken). Sanity: the reference row's last token vs the
+  // template value (selects try the picked option text too) — agree ->
+  // tier A, mismatch -> tier B. Rule 2 (generic, text/link/textarea only
+  // — selects never map here): candidate columns are those where
+  // modmValueScore(entry value, reference row cell) > 0 across ALL
+  // columns; ONE candidate -> tier A even with zero label overlap
+  // (v1.3.31 promotion — covers Длина/Диаметр with unique values);
+  // several rank by label-overlap (modmHeaderScore of the entry label,
+  // strongest signal), then uniqueness, then valueScore: a clear overlap
+  // lead (best>second, best>0) -> tier A, else ambiguous (verbatim copy
+  // flagged manual by the caller). No candidate -> unmapped (common
+  // field, verbatim copy). The reference row is the stored anchor, else
+  // the series row best agreeing with the generic entries' own values
+  // (modmResolveTableRefRowByValues). Returns { byIdx, ambiguous, lines }
+  // keyed by tpl.filled index; lines feeds the preview status line (one
+  // per mapped entry, in fill order, with the rule name).
   function modmInferColumnMap(tpl, series) {
     var res = { byIdx: {}, ambiguous: {}, lines: [] };
     var filled = tpl ? tpl.filled : null;
@@ -5439,50 +5539,97 @@
       }
     }
     if (!headers.length) { return res; }
-    var elig = [];
+    var keyH = String(first.keyHeader || series.keyHeader || '');
+    if (keyH && headers.indexOf(keyH) === -1) { keyH = ''; }
+    var gen = [];
+    var des = [];
     var i;
     for (i = 0; i < filled.length; i++) {
       var e = filled[i];
       if (!e || typeof e !== 'object' || !e.name) { continue; }
       if (modmIsTplEntryExcluded(e.name, e.label)) { continue; }
       var t = String(e.type || 'text');
+      var labHard = modmHardCanon(e.label || '');
+      // v1.3.32 rule 1: designation entries map by label alone, selects
+      // included (generic inference below never sees them).
+      if (labHard.indexOf('размерпластины') !== -1) {
+        if (!keyH) { continue; }
+        var dv = modmFilledMatchValue(e);
+        var dt = (t === 'select') ? modmTplSelectPickedText(e) : '';
+        if (!String(dv).trim() && !String(dt).trim()) { continue; }
+        des.push({ idx: i, label: String(e.label || e.name),
+                   labelHard: labHard, val: dv, valText: dt });
+        continue;
+      }
       if (t !== 'text' && t !== 'link' && t !== 'textarea') { continue; }
       var v = modmFilledMatchValue(e);
       if (!v.trim()) { continue; }
-      elig.push({ idx: i, label: String(e.label || e.name),
-                  labelHard: modmHardCanon(e.label || ''), val: v });
+      gen.push({ idx: i, label: String(e.label || e.name),
+                 labelHard: labHard, val: v });
     }
-    if (!elig.length) { return res; }
+    if (!gen.length && !des.length) { return res; }
     var tplRows = [];
-    for (i = 0; i < elig.length; i++) {
-      tplRows.push({ labelHard: elig[i].labelHard, value: elig[i].val });
+    for (i = 0; i < gen.length; i++) {
+      tplRows.push({ labelHard: gen[i].labelHard, value: gen[i].val });
     }
     var refNr = modmResolveAnchorRow(series, tpl) ||
       modmResolveTableRefRowByValues(series, tplRows);
+    if (!refNr && des.length) {
+      // v1.3.32: legacy anchorless templates whose ONLY entries are
+      // designation ones carry no value rows — resolve by the key's
+      // last token instead (first series row whose token matches a
+      // designation value). Generic inference is untouched.
+      for (var di = 0; di < series.sizes.length && !refNr; di++) {
+        var dnr = modmNormalizeRow(series.sizes[di]);
+        if (!dnr) { continue; }
+        var dtok = modmDesigLastToken(dnr);
+        if (!dtok) { continue; }
+        for (var dj = 0; dj < des.length; dj++) {
+          if (modmValueScore(dtok, des[dj].val) > 0 ||
+              (!!des[dj].valText &&
+                modmValueScore(dtok, des[dj].valText) > 0)) {
+            refNr = dnr;
+            break;
+          }
+        }
+      }
+    }
     if (!refNr) { return res; }
     var refCells = (refNr && refNr.cells) || {};
+    // v1.3.32 rule 1 first: designation entries take the KEY column.
+    var refTok = modmDesigLastToken(refNr);
+    for (i = 0; i < des.length; i++) {
+      var d = des[i];
+      var agree = !!refTok && (modmValueScore(refTok, d.val) > 0 ||
+        (!!d.valText && modmValueScore(refTok, d.valText) > 0));
+      var dtier = agree ? 'A' : 'B';
+      res.byIdx[d.idx] = { header: keyH, tier: dtier, rule: 'desig' };
+      res.lines.push(d.label + ' ← ' + MODM_DESIG_RULE_TEXT +
+        ' (tier ' + dtier + ')');
+    }
+    if (!gen.length) { return res; }
     var model = modmDescColModel(headers);
     var cands = [];
     var ci, k;
-    for (i = 0; i < elig.length; i++) {
+    for (i = 0; i < gen.length; i++) {
       var list = [];
       for (ci = 0; ci < headers.length; ci++) {
         var rc = Object.prototype.hasOwnProperty.call(refCells, headers[ci])
           ? String(refCells[headers[ci]]) : '';
-        var vs = modmValueScore(elig[i].val, rc);
+        var vs = modmValueScore(gen[i].val, rc);
         if (!vs) { continue; }
         var hs = modmHeaderScore(model.toks[ci], model.hard[ci],
-                                 elig[i].labelHard, model.isDist);
+                                 gen[i].labelHard, model.isDist);
         list.push({ col: ci, vs: vs, hs: hs, shared: 0 });
       }
       cands.push(list);
     }
     // Uniqueness: per candidate column, how many OTHER entries match it.
-    for (i = 0; i < elig.length; i++) {
+    for (i = 0; i < gen.length; i++) {
       for (k = 0; k < cands[i].length; k++) {
         var col = cands[i][k].col;
         var n = 0;
-        for (var j = 0; j < elig.length; j++) {
+        for (var j = 0; j < gen.length; j++) {
           if (j === i) { continue; }
           for (var q = 0; q < cands[j].length; q++) {
             if (cands[j][q].col === col) { n++; break; }
@@ -5497,35 +5644,44 @@
         return a.col - b.col;
       });
     }
-    for (i = 0; i < elig.length; i++) {
+    for (i = 0; i < gen.length; i++) {
       var L = cands[i];
       if (!L.length) { continue; }
       if (L.length === 1) {
-        var tier = L[0].hs > 0 ? 'A' : 'B';
-        res.byIdx[elig[i].idx] = { header: headers[L[0].col], tier: tier };
-        res.lines.push(elig[i].label + ' ← «' + headers[L[0].col] +
-          '» (tier ' + tier + ')');
+        // v1.3.32 promotion: globally unique in the reference row ->
+        // tier A even with zero label overlap.
+        res.byIdx[gen[i].idx] = { header: headers[L[0].col], tier: 'A',
+                                  rule: 'col' };
+        res.lines.push(gen[i].label + ' ← колонка «' + headers[L[0].col] +
+          '» (tier A)');
       } else if (L[0].hs > 0 && L[0].hs > L[1].hs) {
-        res.byIdx[elig[i].idx] = { header: headers[L[0].col], tier: 'A' };
-        res.lines.push(elig[i].label + ' ← «' + headers[L[0].col] +
+        res.byIdx[gen[i].idx] = { header: headers[L[0].col], tier: 'A',
+                                  rule: 'col' };
+        res.lines.push(gen[i].label + ' ← колонка «' + headers[L[0].col] +
           '» (tier A)');
       } else {
-        res.ambiguous[elig[i].idx] = true;
+        res.ambiguous[gen[i].idx] = true;
       }
     }
     return res;
   }
 
-  // v1.3.31: variant characteristic fields — colMap = modmInferColumnMap
+  // v1.3.32: variant characteristic fields — colMap = modmInferColumnMap
   // over tpl.filled (computed once per fill by modmBuildRows); targetNr is
   // the NORMALIZED target series row. A mapped text/textarea row proposes
   // the target row's raw cell verbatim (tier A pre-checked, tier B
-  // manual); a mapped link row proposes the cell as display text with no
-  // directory id (always manual — the id must be picked by hand); an
-  // ambiguous entry keeps today's verbatim copy but is flagged manual;
-  // selects never map. A mapped column whose target cell is empty falls
-  // back to the verbatim copy, flagged manual (the reference value may be
-  // wrong for this mod).
+  // manual); a designation hit proposes the target key's last token
+  // instead of a column cell. A mapped link row proposes the target cell
+  // as display text with no directory id (always manual — the id must be
+  // picked by hand). A designation-mapped SELECT resolves the target
+  // token to a live option by hard-canon (tier from the sanity check);
+  // no option -> tier B manual «в списке нет значения». A mapped entry
+  // whose target cell is EMPTY takes the number from the live mod NAME
+  // «NхM» (tier A, «из названия»); no NхM pattern -> verbatim copy
+  // flagged manual. An ambiguous entry keeps today's verbatim copy but is
+  // flagged manual; other selects never map. The panel mapping report is
+  // rebuilt here with the rule name per entry (the fallback source is
+  // only known at build time) and overwrites colMap.lines.
   function modmBuildCopiedRows(tpl, targetNr, colMap) {
     var rows = [];
     var filled = tpl ? tpl.filled : null;
@@ -5537,34 +5693,83 @@
       rows.tplFilledEmpty = true;
       return rows;
     }
+    // v1.3.32: panel mapping report rebuilt with the rule name per entry
+    // (overwrites colMap.lines when non-empty — see the loop tail).
+    var colMapLines31 = [];
     for (var i = 0; i < filled.length; i++) {
       var e = filled[i];
       if (!e || typeof e !== 'object' || !e.name) { continue; }
       if (modmIsTplEntryExcluded(e.name, e.label)) { continue; }
-      // v1.3.31: column-mapping state for this entry (text/link/textarea
-      // only — selects never map). hit = { header, tier }; amb = value
-      // matches several columns with no overlap lead.
-      var eType31 = String(e.type || 'text');
-      var mappable31 = (eType31 === 'text' || eType31 === 'link' ||
-        eType31 === 'textarea');
-      var hit31 = (mappable31 && colMap && colMap.byIdx)
-        ? colMap.byIdx[i] : null;
-      var amb31 = !!((mappable31 && colMap && colMap.ambiguous) &&
-        colMap.ambiguous[i]);
+      // v1.3.32: mapping state for this entry. hit = { header, tier,
+      // rule } ('col' for text/link/textarea, 'desig' for any type incl.
+      // selects); amb = generic value matches several columns with no
+      // overlap lead. A designation hit takes the last token of the
+      // target row's key, not a column cell.
+      var hit31 = (colMap && colMap.byIdx) ? colMap.byIdx[i] : null;
+      var amb31 = !!((colMap && colMap.ambiguous) && colMap.ambiguous[i]);
       var cell31 = null;
       var cellEmpty31 = false;
       if (hit31) {
         if (!targetNr) { hit31 = null; }
-        else {
+        else if (hit31.rule === 'desig') {
+          cell31 = modmDesigLastToken(targetNr);
+          if (!cell31) { cellEmpty31 = true; }
+        } else {
           cell31 = modmMappedCellText(targetNr, hit31.header);
           if (cell31 === null) { hit31 = null; }
           else if (!cell31) { cellEmpty31 = true; }
         }
       }
-      var tierNote31 = hit31 ? modmTierNote(hit31) : '';
       var emptyNote31 = (hit31 && cellEmpty31)
         ? 'в строке размера колонка «' + hit31.header +
           '» пуста — подставлено значение образца, проверь' : '';
+      // v1.3.32 NAME fallback (items 1/7): a mapped entry whose target
+      // cell is empty takes the number from the live mod NAME «NхM»
+      // (never overrides a non-empty cell — this branch only runs on
+      // empty). No NхM pattern -> the empty note gains a name hint.
+      var fbName31 = '';
+      if (hit31 && cellEmpty31) {
+        var liveName31 = '';
+        try { liveName31 = modmCurrentName(); } catch (enm) {}
+        fbName31 = modmNameFallbackNums(String(e.label || e.name),
+                                        liveName31);
+        if (!fbName31) {
+          var labNorm31 = modmNormLabel(String(e.label || e.name));
+          if (labNorm31.indexOf('диаметр') !== -1 ||
+              labNorm31.indexOf('длин') !== -1) {
+            emptyNote31 += ' (в названии размера «NхM» тоже нет)';
+          }
+        }
+      }
+      var fbUsed31 = !!fbName31;
+      var tierNote31 = '';
+      if (hit31) {
+        if (hit31.rule === 'desig' && !cellEmpty31) {
+          tierNote31 = hit31.tier === 'A'
+            ? 'значение из кода обозначения (последний токен «' +
+              cell31 + '»)'
+            : 'код обозначения не сошёлся с образцом (образец «' +
+              modmFilledMatchValue(e) + '», в строке «' + cell31 +
+              '») — проверь';
+        } else if (hit31.rule === 'desig') {
+          tierNote31 = emptyNote31;
+        } else if (fbUsed31) {
+          tierNote31 = 'значение из названия';
+        } else {
+          tierNote31 = modmTierNote(hit31);
+        }
+      }
+      // v1.3.32: panel mapping report with the rule name per entry
+      // («колонка …», «код обозначения (последний токен)»,
+      // «из названия»). The fallback source is only known here, so the
+      // inference-time lines are replaced (in fill order, same order).
+      if (hit31) {
+        var ruleTxt31 = hit31.rule === 'desig' ? MODM_DESIG_RULE_TEXT
+          : (fbUsed31 ? MODM_NAME_RULE_TEXT
+            : 'колонка «' + hit31.header + '»');
+        colMapLines31.push(String(e.label || e.name) + ' ← ' + ruleTxt31 +
+          ' (tier ' + (fbUsed31 ? 'A' : hit31.tier) + ')');
+      }
       // v1.3.22: resolve by CANONICAL prop code — the stored name embeds
       // the reference element id and never matches this card verbatim.
       var canon = modmCanonFieldName(e.name);
@@ -5595,19 +5800,62 @@
         var itemOpts = (e.options &&
           Object.prototype.toString.call(e.options) === '[object Array]' &&
           e.options.length) ? e.options : (liveOpts || []);
-        rows.push({
-          missingEl: false,
-          item: { field_id: selName, label: liveLabel,
-                  value: e.value, options: itemOpts,
-                  confidence: 1, needs_manual_review: false, note: '' },
-          snapField: { field_id: selName, label: liveLabel, type: 'select',
-                       value: (sel.multiple ? curVals : ''),
-                       options: itemOpts }
-        });
-        // v1.3.31: selects never map — a verbatim copy stays verbatim.
-        // (amb31 is only set for text/link/textarea entries whose live
-        // element happens to be a select; flag honestly, value unchanged.)
-        if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
+        // v1.3.32: a designation-mapped select resolves the target token
+        // to a live option by hard-canon (never writes a non-option
+        // value — a miss stays manual and applySelect refuses honestly).
+        var selHit32 = (hit31 && hit31.rule === 'desig' && !cellEmpty31)
+          ? hit31 : null;
+        if (selHit32) {
+          var searchOpts32 = (liveOpts && liveOpts.length ? liveOpts : [])
+            .concat(itemOpts || []);
+          var foundOpt32 = modmResolveSelectOption(searchOpts32, cell31);
+          if (foundOpt32) {
+            var sval32 = String(foundOpt32.value);
+            rows.push({
+              missingEl: false,
+              item: { field_id: selName, label: liveLabel,
+                      value: (sel.multiple ? [sval32] : sval32),
+                      options: itemOpts,
+                      confidence: selHit32.tier === 'A' ? 1 : 0,
+                      needs_manual_review: selHit32.tier !== 'A',
+                      note: tierNote31 },
+              snapField: { field_id: selName, label: liveLabel,
+                           type: 'select',
+                           value: (sel.multiple ? curVals : ''),
+                           options: itemOpts }
+            });
+          } else {
+            rows.push({
+              missingEl: false,
+              item: { field_id: selName, label: liveLabel,
+                      value: (sel.multiple ? [String(cell31)]
+                              : String(cell31)),
+                      options: itemOpts,
+                      confidence: 0, needs_manual_review: true,
+                      note: 'в списке нет значения «' + cell31 +
+                        '» — подберите вручную' },
+              snapField: { field_id: selName, label: liveLabel,
+                           type: 'select',
+                           value: (sel.multiple ? curVals : ''),
+                           options: itemOpts }
+            });
+          }
+        } else {
+          rows.push({
+            missingEl: false,
+            item: { field_id: selName, label: liveLabel,
+                    value: e.value, options: itemOpts,
+                    confidence: 1, needs_manual_review: false, note: '' },
+            snapField: { field_id: selName, label: liveLabel, type: 'select',
+                         value: (sel.multiple ? curVals : ''),
+                         options: itemOpts }
+          });
+          // v1.3.31: selects never map generically — a verbatim copy
+          // stays verbatim. (amb31 is only set for text/link/textarea
+          // entries whose live element happens to be a select; flag
+          // honestly, value unchanged.)
+          if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
+        }
       } else if (ta) {
         var curText = '';
         var taName = ta.getAttribute('name') || e.name;
@@ -5627,6 +5875,11 @@
           taVal = cell31;
           taConf = hit31.tier === 'A' ? 1 : 0;
           taManual = hit31.tier !== 'A';
+          taNote = tierNote31;
+        } else if (hit31 && cellEmpty31 && fbUsed31) {
+          taVal = fbName31;
+          taConf = 1;
+          taManual = false;
           taNote = tierNote31;
         } else if (hit31 && cellEmpty31) {
           taConf = 0;
@@ -5671,6 +5924,13 @@
             linkConf = 0;
             linkManual = true;
             linkNote = tierNote31 + ' — id справочника подберите вручную';
+          } else if (hit31 && cellEmpty31 && fbUsed31) {
+            dispText = fbName31;
+            linkId = null;
+            linkOpts = [{ value: '', text: fbName31 }];
+            linkConf = 0;
+            linkManual = true;
+            linkNote = tierNote31 + ' — id справочника подберите вручную';
           } else if (hit31 && cellEmpty31) {
             linkConf = 0;
             linkManual = true;
@@ -5706,6 +5966,11 @@
             inpConf = hit31.tier === 'A' ? 1 : 0;
             inpManual = hit31.tier !== 'A';
             inpNote = tierNote31;
+          } else if (hit31 && cellEmpty31 && fbUsed31) {
+            inpVal = fbName31;
+            inpConf = 1;
+            inpManual = false;
+            inpNote = tierNote31;
           } else if (hit31 && cellEmpty31) {
             inpConf = 0;
             inpManual = true;
@@ -5735,6 +6000,9 @@
         if (hit31 && !cellEmpty31) {
           missVal = cell31;
           missNote += ' (' + tierNote31 + ')';
+        } else if (hit31 && cellEmpty31 && fbUsed31) {
+          missVal = fbName31;
+          missNote += ' (' + tierNote31 + ')';
         } else if (hit31 && cellEmpty31) {
           missNote += ' (' + emptyNote31 + ')';
         }
@@ -5750,6 +6018,11 @@
         if (amb31) { modmFlagAmbiguous(rows[rows.length - 1]); }
       }
     }
+    // v1.3.32: replace the inference-time mapping report with the
+    // build-time one (rule names; the fallback source is only known
+    // here). Empty only when no entry mapped (target row missing etc.) —
+    // then the inference lines stay.
+    if (colMapLines31.length && colMap) { colMap.lines = colMapLines31; }
     return rows;
   }
 
