@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.32
+// @version      1.3.33
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,24 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.33 changelog (mod-master real-data fixes, userscript-only):
+// two fixes from the owner's live SVJCR snapshot. Fix 1 (generic variant
+// inference, «Диаметр державки (мм)» 25 went manual): (a) the
+// canon-substring branch of modmValueScore now needs a WHOLE
+// alphanumeric token of the longer value ('25' no longer meets '125' or
+// '250'; identical strings still agree); pure numbers still use numeric
+// equality. (b) When the generic inference still ends ambiguous for a
+// text/link/textarea entry, a small documented header->keyword table
+// (MODM_SEMANTIC_COLRULES) disambiguates by the field label's meaning
+// (диаметр+державка/хвостовик -> the 'ød' column, наименьший or
+// диаметр+отверстие -> 'ødmin', длина -> L/l with a numeric tie-break,
+// высота -> h, ширина/толщина -> s, угол/α -> α, пластина -> the plate
+// column): exactly one semantic hit -> tier A, pre-checked, with a
+// «(по смыслу названия поля)» note; still ambiguous -> manual as before.
+// Fix 2 (dots -> commas in designation strings): modmConvertNotation now
+// converts ONLY dimension-like values (at least one digit, no letters
+// outside M/m/Х/х/x/X) — 'VC.. 1103..' passes through VERBATIM while
+// '2.0 x 20', 'M8+M10', '11,0' convert as before.
 // v1.3.32 changelog (mod-master variant characteristics, owner re-spec):
 // two mapping rules. Rule 1 (designation, «Размер пластины»): an entry
 // whose label hard-canon holds «размерпластины» maps to the KEY column
@@ -2662,6 +2680,37 @@
   // Russian) — one per mapped entry.
   var MODM_DESIG_RULE_TEXT = 'код обозначения (последний токен)';
   var MODM_NAME_RULE_TEXT = 'из названия';
+  // v1.3.33: SEMANTIC disambiguation table — column header -> entry-label
+  // keywords (hard-canon substrings of the ENTRY label; documented and
+  // extensible — add a row per new tool family, never per column index).
+  // Each rule: col = hard-canon fragment the COLUMN header must hold
+  // (notCol = fragment it must NOT hold), or tok = single header TOKEN
+  // it must hold (single letters use token equality — a bare 'contains'
+  // would misfire on any Latin letter inside a longer word); when =
+  // label alternatives, the rule fires when EVERY keyword of ANY
+  // alternative occurs in the entry label. Columns are NEVER hand-mapped
+  // by index — the header content decides, so the table generalizes
+  // across series.
+  var MODM_SEMANTIC_COLRULES = [
+    // Smallest bore: «наименьший …» or «диаметр … отверстия».
+    { col: 'ødmin', when: [['наименьш'], ['диаметр', 'отверст']] },
+    // Shank diameter: «диаметр … державки/хвостовика» (NOT the ødmin
+    // column — canon-contains 'ød' alone would also hit 'ødmin').
+    { col: 'ød', notCol: 'ødmin',
+      when: [['диаметр', 'державк'], ['диаметр', 'хвостовик']] },
+    // Length: both the L and l columns qualify by header; the numeric
+    // tie-break in modmSemanticColHit picks the one whose reference
+    // value numerically equals the entry value (both/neither -> manual).
+    { tok: 'l', numTie: true, when: [['длин']] },
+    // Height / width(thickness) / angle / plate columns.
+    { tok: 'h', when: [['высот']] },
+    { tok: 's', when: [['ширин'], ['толщин']] },
+    { tok: 'α', when: [['угол'], ['α']] },
+    { col: 'пластин', when: [['пластин']] }
+  ];
+  // v1.3.33: tail of the tier-A note for a semantic hit (user-visible,
+  // Russian): 'колонка «…» (по смыслу названия поля)'.
+  var MODM_SEMANTIC_NOTE_TAIL = '(по смыслу названия поля)';
   // Exact field names owned by the template builders, never copied.
   var MODM_TPL_BANNED_NAMES = { 'NAME': true, 'DETAIL_TEXT': true,
     'DETAIL_TEXT_TYPE': true, 'PREVIEW_TEXT': true };
@@ -3290,14 +3339,18 @@
 
   // v1.3.28: template-cell <-> reference-cell agreement. 2 = both plain
   // numbers and equal within 1e-9 ('9,0' == '9', '12°' == '12°'); 1 =
-  // one canon-contains the other ('0602' inside 'CC.. 0602.. (ромб 80°)',
-  // equal designations). Mixed numeric/non-numeric still tries the
-  // substring (the real plate row is non-numeric as a whole while the
-  // reference cell '0602' parses as a number — the digits sit inside
-  // the canon either way); pure numbers that merely differ never match.
-  // The substring needs the shorter side >= 2 chars (a lone digit or
-  // letter matches everywhere and must not vote). Empty either side
-  // is 0.
+  // the canons are EQUAL ('S25R-SVJCR 16' meets itself), or the shorter
+  // canon matches a WHOLE alphanumeric token of the longer value
+  // ('0602' inside 'CC.. 0602.. (ромб 80°)', '16' as the last token of
+  // 'S20R-DCLNL 12'; v1.3.33: a bare substring no longer votes, so '25'
+  // never meets '125'/'250' — tokens come from the longer ORIGINAL
+  // string split on non-letter/digit runs, lowercased). Mixed
+  // numeric/non-numeric still tries the token match (the real plate row
+  // is non-numeric as a whole while the reference cell '0602' parses as
+  // a number — the digits sit inside the canon either way); pure
+  // numbers that merely differ never match. The shorter side needs >=
+  // 2 chars (a lone digit or letter matches everywhere and must not
+  // vote). Empty either side is 0.
   function modmValueScore(tplVal, refCell) {
     var a = String(tplVal === null || tplVal === undefined ? '' : tplVal);
     var b = String(refCell === null || refCell === undefined ? '' : refCell);
@@ -3310,25 +3363,94 @@
     var ca = modmCanonCode(a);
     var cb = modmCanonCode(b);
     if (!ca || !cb) { return 0; }
+    if (ca === cb) { return 1; }
     var short = ca.length < cb.length ? ca : cb;
-    var long = ca.length < cb.length ? cb : ca;
+    var longRaw = ca.length < cb.length ? b : a;
     if (short.length < 2) { return 0; }
-    return long.indexOf(short) !== -1 ? 1 : 0;
+    var toks = String(longRaw).toLowerCase().split(/[^\p{L}\p{N}]+/gu);
+    for (var ti = 0; ti < toks.length; ti++) {
+      if (toks[ti] && toks[ti] === short) { return 1; }
+    }
+    return 0;
   }
 
   // Parent notation (Latin M/x, dot decimals, plus) -> mod notation
   // (Cyrillic \u041C/\u0445, comma decimals, slash): "2.0 x 20" -> "2,0\u044520",
   // "M6 x 20" -> "\u041C6\u044520", "M8+M10" -> "\u041C8/\u041C10".
   // Plain numbers ("160", "1,0") pass through unchanged.
+  // v1.3.33 gate (owner live data: 'VC.. 1103..' became 'VC,, 1103,,'):
+  // convert ONLY dimension-like values — at least one digit AND no
+  // letters outside M/m/\u0425/\u0445/x/X (checked on the trimmed
+  // original). Designation/plate strings with other letters and
+  // placeholder dots ('VC.. 1103..', 'CC.. 0602..') pass through
+  // VERBATIM; pure dimension cells convert exactly as before.
   function modmConvertNotation(raw) {
     var s = String(raw === null || raw === undefined ? '' : raw).trim();
     if (!s) { return ''; }
+    if (!/[0-9]/.test(s)) { return s; }
+    var letters = s.replace(/[^A-Za-z\u0400-\u04FF]/g, '');
+    if (/[^Mm\u0425\u0445xX]/.test(letters)) { return s; }
     s = s.replace(/\./g, ',');
     s = s.replace(/M/g, '\u041C'); // Latin M -> Cyrillic \u041C
     s = s.replace(/\s*[xX\u0445\u0425]\s*/g, '\u0445'); // any x -> Cyrillic \u0445
     s = s.replace(/\s*\+\s*/g, '/');
     s = s.replace(/\s*\/\s*/g, '/');
     return s;
+  }
+
+  // v1.3.33: semantic disambiguation for an AMBIGUOUS generic entry —
+  // the entry label's meaning picks among the value-matching candidate
+  // columns via MODM_SEMANTIC_COLRULES. candidates = the generic
+  // [{ col, ... }] list (column indexes into headers), refCells = the
+  // reference row's cells. Returns the winning column index, or -1 when
+  // no rule fires, several rules fire (two meanings = ambiguous), no
+  // firing rule meets a candidate column, or the hit stays ambiguous
+  // (the 'l' numeric tie-break included).
+  function modmSemanticColHit(labelHard, entryVal, headers, candidates,
+      refCells) {
+    var fired = [];
+    var r, w, k;
+    for (r = 0; r < MODM_SEMANTIC_COLRULES.length; r++) {
+      var rule = MODM_SEMANTIC_COLRULES[r];
+      for (w = 0; w < rule.when.length; w++) {
+        var alt = rule.when[w];
+        var ok = true;
+        for (k = 0; k < alt.length; k++) {
+          if (labelHard.indexOf(alt[k]) === -1) { ok = false; break; }
+        }
+        if (ok) { fired.push(rule); break; }
+      }
+    }
+    if (fired.length !== 1) { return -1; }
+    var fr = fired[0];
+    var hits = [];
+    for (var c = 0; c < candidates.length; c++) {
+      var ci = candidates[c].col;
+      if (fr.tok) {
+        var toks = modmHeaderTokens(headers[ci]);
+        for (var t = 0; t < toks.length; t++) {
+          if (toks[t] === fr.tok) { hits.push(ci); break; }
+        }
+      } else {
+        var hc = modmHardCanon(headers[ci]);
+        if (hc.indexOf(fr.col) === -1) { continue; }
+        if (fr.notCol && hc.indexOf(fr.notCol) !== -1) { continue; }
+        hits.push(ci);
+      }
+    }
+    if (hits.length === 1) { return hits[0]; }
+    if (!hits.length || !fr.numTie) { return -1; }
+    var want = modmNumValue(entryVal);
+    var single = -1;
+    var n = 0;
+    for (var m = 0; m < hits.length; m++) {
+      var cell = Object.prototype.hasOwnProperty.call(refCells,
+        headers[hits[m]]) ? String(refCells[headers[hits[m]]]) : '';
+      var cv = modmNumValue(cell);
+      if (want !== null && cv !== null &&
+          Math.abs(want - cv) < 1e-9) { single = hits[m]; n++; }
+    }
+    return n === 1 ? single : -1;
   }
 
   // v1.3.16: column-agnostic parse of the parent DETAIL_TEXT size table.
@@ -5487,7 +5609,11 @@
   }
 
   // Tier note for a mapped row (user-visible, Russian).
+  // v1.3.33: semantic hits carry the «по смыслу названия поля» tail.
   function modmTierNote(hit) {
+    if (hit.rule === 'sem') {
+      return 'колонка «' + hit.header + '» ' + MODM_SEMANTIC_NOTE_TAIL;
+    }
     return hit.tier === 'A'
       ? 'значение из колонки «' + hit.header + '»'
       : 'похоже, значение из колонки «' + hit.header + '» — проверь';
@@ -5517,8 +5643,11 @@
   // (v1.3.31 promotion — covers Длина/Диаметр with unique values);
   // several rank by label-overlap (modmHeaderScore of the entry label,
   // strongest signal), then uniqueness, then valueScore: a clear overlap
-  // lead (best>second, best>0) -> tier A, else ambiguous (verbatim copy
-  // flagged manual by the caller). No candidate -> unmapped (common
+  // lead (best>second, best>0) -> tier A, else v1.3.33 semantic
+  // disambiguation (modmSemanticColHit over MODM_SEMANTIC_COLRULES):
+  // exactly one meaning-hit -> tier A with the semantic note, else
+  // ambiguous (verbatim copy flagged manual by the caller). No candidate
+  // -> unmapped (common
   // field, verbatim copy). The reference row is the stored anchor, else
   // the series row best agreeing with the generic entries' own values
   // (modmResolveTableRefRowByValues). Returns { byIdx, ambiguous, lines }
@@ -5660,7 +5789,19 @@
         res.lines.push(gen[i].label + ' ← колонка «' + headers[L[0].col] +
           '» (tier A)');
       } else {
-        res.ambiguous[gen[i].idx] = true;
+        // v1.3.33: semantic disambiguation — the label's meaning picks
+        // among the value-matching columns (exactly one hit -> tier A
+        // with the semantic note; otherwise manual as before).
+        var semCol = modmSemanticColHit(gen[i].labelHard, gen[i].val,
+          headers, L, refCells);
+        if (semCol >= 0) {
+          res.byIdx[gen[i].idx] = { header: headers[semCol], tier: 'A',
+                                    rule: 'sem' };
+          res.lines.push(gen[i].label + ' ← колонка «' + headers[semCol] +
+            '» ' + MODM_SEMANTIC_NOTE_TAIL + ' (tier A)');
+        } else {
+          res.ambiguous[gen[i].idx] = true;
+        }
       }
     }
     return res;
@@ -5766,7 +5907,9 @@
       if (hit31) {
         var ruleTxt31 = hit31.rule === 'desig' ? MODM_DESIG_RULE_TEXT
           : (fbUsed31 ? MODM_NAME_RULE_TEXT
-            : 'колонка «' + hit31.header + '»');
+            : (hit31.rule === 'sem'
+              ? 'колонка «' + hit31.header + '» ' + MODM_SEMANTIC_NOTE_TAIL
+              : 'колонка «' + hit31.header + '»'));
         colMapLines31.push(String(e.label || e.name) + ' ← ' + ruleTxt31 +
           ' (tier ' + (fbUsed31 ? 'A' : hit31.tier) + ')');
       }
