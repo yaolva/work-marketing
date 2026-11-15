@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.36
+// @version      1.3.37
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,14 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.37 changelog (compose poll ceiling, userscript-only):
+// parent-compose cards («Составить родителя» ON) now poll up to 120
+// tries (~20 min, covers the ~650 s server-side compose + margin)
+// instead of the normal 45 (~7.5 min); the give-up overlay on such
+// cards reads «План для родителя … за ~20 минут». Normal cards keep
+// 45 tries and the old wording. The ceiling is picked per card via
+// the existing ownerComposeIsOn(cardId) accessor (checkbox first,
+// bcf5ownercompose:<cardId> storage fallback).
 // v1.3.36 changelog (bridge rich-text fallback + canonical routing +
 // SEO INHERITED-twin fix, userscript-only):
 // applying an IPROPERTY_TEMPLATES[…][TEMPLATE] value now ALSO ensures
@@ -1429,6 +1437,21 @@
   // Single outstanding poll only: any new request cancels the previous one.
   var FILL_PLAN_POLL_INTERVAL_MS = 10000;
   var FILL_PLAN_POLL_MAX = 45;
+  // Parent-compose runs take ~10x longer server-side (~650 s observed),
+  // so compose cards get a ~20 min ceiling (matches the 1200 s executor
+  // compose timeout + margin). Normal cards keep 45 (~7.5 min).
+  var FILL_PLAN_POLL_MAX_COMPOSE = 120;
+
+  // Compose cards (toggle ON at send time) wait longer for their plan.
+  // ownerComposeIsOn is defined above (checkbox first, per-card
+  // bcf5ownercompose:<cardId> storage fallback) — same accessor the
+  // snapshot payload was built with.
+  function fillPlanPollMaxFor(cardId) {
+    try {
+      if (ownerComposeIsOn(cardId)) { return FILL_PLAN_POLL_MAX_COMPOSE; }
+    } catch (e) { /* storage/DOM unavailable — normal ceiling */ }
+    return FILL_PLAN_POLL_MAX;
+  }
 
   var fillPlanPollTimer = null;
   var fillPlanPollCardId = null;
@@ -1486,11 +1509,17 @@
   }
 
   function pollForFillPlan(cardId, snap, attempt) {
-    if (attempt > FILL_PLAN_POLL_MAX) {
+    var pollMax = fillPlanPollMaxFor(cardId);
+    if (attempt > pollMax) {
       if (fillPlanPollCardId !== String(cardId)) { return; }
       stopFillPlanPoll();
-      overlayStatus('План так и не появился за ~7 минут — проверьте, ' +
-        'что мост и executor работают, и нажмите „Заново".', true);
+      if (pollMax > FILL_PLAN_POLL_MAX) {
+        overlayStatus('План для родителя так и не появился за ~20 минут — ' +
+          'проверьте, что мост и executor работают, и нажмите „Заново".', true);
+      } else {
+        overlayStatus('План так и не появился за ~7 минут — проверьте, ' +
+          'что мост и executor работают, и нажмите „Заново".', true);
+      }
       return;
     }
     // Context changed (another card opened in this tab): stop quietly.
@@ -1498,7 +1527,7 @@
     if (nowId && String(nowId) !== String(cardId)) { stopFillPlanPoll(); return; }
     fillPlanPollCardId = String(cardId);
     overlayStatus('Жду, пока мост подготовит план для карточки ' + cardId +
-      ' (проверка ' + attempt + ' из ' + FILL_PLAN_POLL_MAX +
+      ' (проверка ' + attempt + ' из ' + pollMax +
       ', каждые 10 сек)…', false);
     if (fillPlanPollTimer) {
       try { clearTimeout(fillPlanPollTimer); } catch (e) {}
