@@ -85,6 +85,110 @@ def compose_payload(urls):
             "owner_compose_parent": True}
 
 
+# ---- image dedupe by content hash ----
+
+def test_dedupe_identical_bytes_saved_once(monkeypatch, tmp_path):
+    """Two pages embedding the SAME catalog screenshot (identical bytes):
+    one file saved, both pages reference the shared path, unique_images
+    has 1 entry covering both pages (also persisted in manifest.json)."""
+    stub_fetch(monkeypatch,
+               html_by_url={url: FIXTURE_HTML for url in PAGES},
+               image_bytes=b"SAME" * 1000)
+    manifest = hx.fetch_compose_attachments(
+        PAGES, "900203-dedupe", work_parent=str(tmp_path))
+    first_files = manifest["pages"][0]["image_files"]
+    second_files = manifest["pages"][1]["image_files"]
+    assert len(first_files) == 2 and len(second_files) == 2
+    assert len(set(first_files + second_files)) == 1
+    assert manifest["unique_images"] == [
+        {"file": first_files[0], "pages": [0, 1]}]
+    saved = [name for name in os.listdir(
+        hx.compose_work_dir("900203-dedupe", str(tmp_path)))
+        if name.startswith("img_")]
+    assert len(saved) == 1
+    with open(manifest["manifest"], encoding="utf-8") as f:
+        persisted = json.load(f)
+    assert persisted["unique_images"] == manifest["unique_images"]
+
+
+def test_distinct_bytes_saved_separately(monkeypatch, tmp_path):
+    """Different image bytes per page: two files, two unique entries."""
+    pages = ["https://maker.example/p1", "https://maker.example/p2"]
+    html_by_url = {
+        pages[0]: ('<html><body>'
+                   '<img src="/upload/medialibrary/a.png"></body></html>'),
+        pages[1]: ('<html><body>'
+                   '<img src="/upload/medialibrary/b.png"></body></html>'),
+    }
+
+    def fake(url, max_bytes):
+        if url in html_by_url:
+            return html_by_url[url].encode("utf-8"), "text/html", None
+        if url.endswith("a.png"):
+            return b"IMAGE-A" * 500, "image/png", None
+        return b"IMAGE-B" * 500, "image/png", None
+
+    monkeypatch.setattr(hx, "fetch_url_bytes", fake)
+    manifest = hx.fetch_compose_attachments(
+        pages, "900204-nodedupe", work_parent=str(tmp_path))
+    assert len(manifest["pages"][0]["image_files"]) == 1
+    assert len(manifest["pages"][1]["image_files"]) == 1
+    assert (manifest["pages"][0]["image_files"]
+            != manifest["pages"][1]["image_files"])
+    assert len(manifest["unique_images"]) == 2
+    assert manifest["unique_images"][0]["pages"] == [0]
+    assert manifest["unique_images"][1]["pages"] == [1]
+
+
+def test_batch_entry_carries_unique_images_and_dedupe_line(monkeypatch,
+                                                           tmp_path):
+    """Agent-visible batch entry gains the unique list; the composer
+    instruction carries the read-each-unique-image-once line."""
+    use_dirs(monkeypatch, tmp_path)
+    stub_fetch(monkeypatch,
+               html_by_url={url: FIXTURE_HTML for url in PAGES},
+               image_bytes=b"SAME" * 1000)
+    rid = _drop_request(compose_payload(PAGES))
+    seen = {}
+
+    def runner(prompt_file):
+        with open(prompt_file, encoding="utf-8") as f:
+            seen["doc"] = json.load(f)
+        return True, json.dumps({rid: []}), ""
+
+    summary = hx.run_once(runner=runner)
+    assert summary["done"] == 1 and summary["errors"] == 0
+    entry = seen["doc"]["batch"][0]
+    unique = entry["attached_files"]["unique_images"]
+    assert len(unique) == 1
+    assert unique[0]["pages"] == [0, 1]
+    assert "read each unique image ONCE" in \
+        seen["doc"]["parent_composer_instruction"]
+
+
+def test_compose_attachment_files_attaches_unique_once(tmp_path):
+    """One --file per UNIQUE image even when pages share the path."""
+    shared = str(tmp_path / "img_0_0.png")
+    digest = str(tmp_path / "page_0.txt")
+    manifest = str(tmp_path / "manifest.json")
+    for path in (shared, digest, manifest):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("x")
+    doc = {"batch": [{"request_id": "r", "compose_parent": True,
+                       "attached_files": {
+                           "manifest": manifest,
+                           "pages": [
+                               {"url": PAGES[0], "digest_file": digest,
+                                "image_files": [shared, shared]},
+                               {"url": PAGES[1], "digest_file": digest,
+                                "image_files": [shared]}],
+                           "unique_images": [
+                               {"file": shared, "pages": [0, 1]}]}}]}
+    files = hx.compose_attachment_files(doc)
+    assert files.count(shared) == 1
+    assert manifest in files and digest in files
+
+
 # ---- image-URL extraction ----
 
 def test_extract_prefers_medialibrary_pattern():

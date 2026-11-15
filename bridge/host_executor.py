@@ -665,6 +665,8 @@ def parent_composer_instruction(catalog_pdf=None):
         "those columns needs_manual_review (honest), never invent. Pages "
         "with fetch errors in the manifest and no attached files may "
         "still be fetched inline.",
+        "Identical catalog images are deduplicated: read each unique "
+        "image ONCE and map its rows to every page that references it.",
         "From each page extract the designation code and the size specs "
         "for the table columns, EXACT column names: Обозначение по "
         "каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°, "
@@ -801,7 +803,13 @@ def extract_page_digest(html_text, cap=None):
     and no DOM parser. Limits (documented, by design): nested same-tag
     chrome can leak remnants into the digest, and tag-soup pages may
     keep stray text — the compose prompt tells the agent the digest may
-    contain nav remnants and to judge context.
+    contain nav remnants and to judge context. After tag-stripping,
+    boilerplate lines are dropped via _digest_line_is_junk (documented
+    junk constants above): cart/cookie/subscribe/login chrome, phone
+    labels and lonely phone-number lines, plus каталог/оплата/доставка
+    ONLY as standalone short lines (at most _DIGEST_JUNK_SHORT_MAX_WORDS
+    words — long product sentences, e.g. a "Доставка по РФ ..." sentence,
+    survive the guard).
     """
     if cap is None:
         cap = COMPOSE_DIGEST_CHARS
@@ -822,7 +830,7 @@ def extract_page_digest(html_text, cap=None):
     paragraphs = []
     for line in text.split("\n"):
         collapsed = re.sub(r"\s+", " ", line).strip()
-        if collapsed:
+        if collapsed and not _digest_line_is_junk(collapsed):
             paragraphs.append(collapsed)
     digest = "\n\n".join(paragraphs)
     if cap < 0:
@@ -855,12 +863,17 @@ def fetch_compose_attachments(urls, request_id, work_parent=None):
     attached), page_<n>.txt (slim digest, the attached text) and
     img_<n>_<k>.<ext> into the request work dir plus manifest.json
     ({request_id, pages: [{idx, url, html_file, digest_file,
-    image_files[], fetch_errors[]}]}). Never raises: every page/image
+    image_files[], fetch_errors[]}], unique_images: [{file,
+    pages: [idx, ...]}]}). Images are deduplicated by sha256 of their
+    bytes within one run: a byte-identical image is saved ONCE and every
+    later page references the shared path (per-page image_files keeps
+    the shared path for compat; unique_images maps each unique file to
+    the page indexes referencing it). Never raises: every page/image
     failure is recorded in the manifest and the run continues. Returns
     the manifest dict with "manifest" (path, None when unwritable) and
     "work_dir" attached.
     """
-    manifest = {"request_id": request_id, "pages": []}
+    manifest = {"request_id": request_id, "pages": [], "unique_images": []}
     try:
         work_dir = compose_work_dir(request_id, work_parent)
         os.makedirs(work_dir, exist_ok=True)
@@ -873,6 +886,8 @@ def fetch_compose_attachments(urls, request_id, work_parent=None):
                              for url in urls]
         return manifest
     total_bytes = 0
+    seen_hashes = {}  # sha256 hex of image bytes -> {"file": path,
+    #                                            "pages": [page idx, ...]}
     for idx, url in enumerate(urls):
         page = {"idx": idx, "url": url, "html_file": None,
                 "digest_file": None, "image_files": [],
@@ -914,6 +929,15 @@ def fetch_compose_attachments(urls, request_id, work_parent=None):
                     "image failed %s: %s" % (image_url,
                                              image_error or "empty"))
                 continue
+            image_hash = hashlib.sha256(image_data).hexdigest()
+            known = seen_hashes.get(image_hash)
+            if known is not None:
+                # Byte-identical to an already-saved image: reference
+                # the shared file, save (and count) no second copy.
+                page["image_files"].append(known["file"])
+                if idx not in known["pages"]:
+                    known["pages"].append(idx)
+                continue
             if total_bytes + len(image_data) > COMPOSE_MAX_TOTAL_BYTES:
                 page["fetch_errors"].append(
                     "image skipped (total size cap): %s" % image_url)
@@ -929,12 +953,17 @@ def fetch_compose_attachments(urls, request_id, work_parent=None):
                 continue
             page["image_files"].append(image_path)
             total_bytes += len(image_data)
+            seen_hashes[image_hash] = {"file": image_path, "pages": [idx]}
         manifest["pages"].append(page)
+    manifest["unique_images"] = [{"file": entry["file"],
+                                  "pages": list(entry["pages"])}
+                                 for entry in seen_hashes.values()]
     manifest_path = os.path.join(work_dir, "manifest.json")
     try:
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump({"request_id": request_id,
-                       "pages": manifest["pages"]},
+                       "pages": manifest["pages"],
+                       "unique_images": manifest["unique_images"]},
                       f, ensure_ascii=False, indent=2)
         manifest["manifest"] = manifest_path
     except OSError as exc:
@@ -1066,6 +1095,46 @@ _DIGEST_CHROME_ATTR_RE = re.compile(
 _DIGEST_BLOCK_CLOSE_RE = re.compile(
     r"</(?:p|div|section|article|h[1-6]|li|tr|td|th|ul|ol|table)\s*>",
     flags=re.IGNORECASE)
+# Page-digest boilerplate cleanup: after tag-stripping, whole collapsed
+# lines matching these junk patterns are dropped (case-insensitive).
+# _DIGEST_JUNK_SUBSTRINGS are plain substrings (cart/cookie/subscribe
+# chrome, phone-label lines). The login/register link ("Вход /
+# Регистрация", spacing varies) is matched as a COMBINED check — a lone
+# "вход" is NOT junk (it can sit inside product text). Lonely
+# phone-number lines (_DIGEST_PHONE_LINE_RE) are dropped.
+# _DIGEST_JUNK_SHORT_WORDS (stems) drop only STANDALONE SHORT menu lines
+# of at most _DIGEST_JUNK_SHORT_MAX_WORDS words ("Каталог", "Оплата и
+# доставка") — the word-count guard keeps long product sentences intact
+# (a "Доставка по РФ ..." sentence from product text is longer and
+# survives).
+_DIGEST_JUNK_SUBSTRINGS = (
+    "корзин",
+    "cookies",
+    "мы используем cookie",
+    "подписаться",
+    "телефон:",
+)
+_DIGEST_PHONE_LINE_RE = re.compile(r"^[\d\s()+-]{7,}$")
+_DIGEST_JUNK_SHORT_WORDS = ("каталог", "оплат", "достав")
+_DIGEST_JUNK_SHORT_MAX_WORDS = 3
+
+
+def _digest_line_is_junk(line):
+    """True when a collapsed digest line is site boilerplate, not text."""
+    folded = line.casefold()
+    for junk in _DIGEST_JUNK_SUBSTRINGS:
+        if junk in folded:
+            return True
+    if "вход" in folded and "регистрац" in folded:
+        return True
+    if _DIGEST_PHONE_LINE_RE.match(folded):
+        return True
+    words = folded.split()
+    if 0 < len(words) <= _DIGEST_JUNK_SHORT_MAX_WORDS:
+        for stem in _DIGEST_JUNK_SHORT_WORDS:
+            if stem in folded:
+                return True
+    return False
 
 
 def snapshot_code(field_id):
@@ -1177,7 +1246,8 @@ def _batch_card_entry(item, profile, category):
     flagged owner_compose_parent gains `"compose_parent": true` (the
     batch-level parent_composer_instruction carries the method block)
     plus `attached_files` ({manifest, pages:[{url, digest_file,
-    image_files}]}) when the host-side fetch stage produced files for
+    image_files}], unique_images:[{file, pages:[idx, ...]}]}) when the
+    host-side fetch stage produced files for
     it (absent otherwise — the entry shape stays byte-identical then)
     plus `exemplar_file` (the durable parent-description exemplar for
     the resolved category, attached as a separate --file — never added
@@ -1207,7 +1277,8 @@ def _batch_card_entry(item, profile, category):
     attached = item.get("compose_attachments") \
         if isinstance(item, dict) else None
     if isinstance(attached, dict):
-        files = {"manifest": attached.get("manifest"), "pages": []}
+        files = {"manifest": attached.get("manifest"), "pages": [],
+                 "unique_images": []}
         for page in attached.get("pages", []) or []:
             if isinstance(page, dict):
                 files["pages"].append({
@@ -1215,7 +1286,13 @@ def _batch_card_entry(item, profile, category):
                     "digest_file": page.get("digest_file"),
                     "image_files": list(page.get("image_files", []) or []),
                 })
-        if files["manifest"] or any(
+        for uniq in attached.get("unique_images", []) or []:
+            if isinstance(uniq, dict) and uniq.get("file"):
+                files["unique_images"].append({
+                    "file": uniq.get("file"),
+                    "pages": list(uniq.get("pages", []) or []),
+                })
+        if files["manifest"] or files["unique_images"] or any(
                 page["digest_file"] or page["image_files"]
                 for page in files["pages"]):
             entry["attached_files"] = files
@@ -1626,7 +1703,11 @@ def compose_attachment_files(doc):
     (the durable parent-description exemplar — a separate --file, never
     part of the manifest pages list); the full page HTMLs are NEVER
     attached (kept on disk for diagnosis — attaching six full ~643KB
-    pages blew the model's 983616-char input limit). Input-budget note:
+    pages blew the model's 983616-char input limit). Images travel ONE
+    --file per UNIQUE image: entries carrying `unique_images` attach
+    each unique file once (per-page image_files may reference the same
+    shared path); entries without it fall back to the per-page lists
+    (still path-deduped). Input-budget note:
     6 x 20KB digests + batch ~= 140KB chars — far below that limit;
     catalog images ride as vision tokens separately, not prompt chars.
     Missing files (failed saves, cleaned dirs) are skipped so a partial
@@ -1648,14 +1729,24 @@ def compose_attachment_files(doc):
                 continue
             if page.get("digest_file"):
                 candidates.append(page["digest_file"])
-            for image in page.get("image_files", []) or []:
-                candidates.append(image)
+        unique = [uniq for uniq in attached.get("unique_images", []) or []
+                  if isinstance(uniq, dict) and uniq.get("file")]
+        if unique:
+            for uniq in unique:
+                candidates.append(uniq["file"])
+        else:
+            for page in attached.get("pages", []) or []:
+                if not isinstance(page, dict):
+                    continue
+                for image in page.get("image_files", []) or []:
+                    candidates.append(image)
         if entry.get("exemplar_file"):
             candidates.append(entry["exemplar_file"])
         for path in candidates:
             if isinstance(path, str) and path \
                     and path not in files and os.path.isfile(path):
                 files.append(path)
+    return files
     return files
 
 
@@ -2070,6 +2161,11 @@ def prepare_compose_attachments(batch):
                                            or [])}
                       for page in manifest.get("pages", []) or []
                       if isinstance(page, dict)],
+            "unique_images": [
+                {"file": uniq.get("file"),
+                 "pages": list(uniq.get("pages", []) or [])}
+                for uniq in manifest.get("unique_images", []) or []
+                if isinstance(uniq, dict) and uniq.get("file")],
             "work_dir": manifest.get("work_dir"),
         }
     return manifests

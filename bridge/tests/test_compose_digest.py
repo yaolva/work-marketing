@@ -82,3 +82,57 @@ def test_digest_explicit_cap_word_boundary():
     digest = hx.extract_page_digest(html, cap=50)
     assert len(digest) <= 50
     assert digest == digest.rstrip()
+
+
+# ---- boilerplate cleanup (junk-line patterns) ----
+
+BOILERPLATE_HTML = """<html><body><main>
+<h1>Резец S20R</h1>
+<p>Державка для квадратных пластин, обозначение S20R-SCLCR09.</p>
+<p>Диаметр 20 мм, длина 250 мм, пластина CCMT09.</p>
+<p>Доставка по РФ осуществляется транспортными компаниями за 3-5 дней.</p>
+</main>
+<div class="shop-chrome">
+<p>Корзина</p>
+<p>В корзину</p>
+<p>Мы используем cookie для работы сайта</p>
+<p>We use cookies to improve your experience</p>
+<p>Подписаться на новости</p>
+<p>Вход / Регистрация</p>
+<p>Телефон: +7 (495) 123-45-67</p>
+<p>+7 (495) 123-45-67</p>
+<p>Каталог</p>
+<p>Оплата и доставка</p>
+<p>Оплата</p>
+</div></body></html>"""
+
+
+def test_digest_drops_boilerplate_lines():
+    digest = hx.extract_page_digest(BOILERPLATE_HTML)
+    for junk in ("Корзина", "корзину", "cookie", "Подписаться",
+                 "Регистрация", "Телефон:", "+7 (495)", "Каталог",
+                 "Оплата"):
+        assert junk not in digest
+
+
+def test_digest_keeps_product_sentences_including_dostavka():
+    digest = hx.extract_page_digest(BOILERPLATE_HTML)
+    for keeper in ("Резец S20R", "S20R-SCLCR09", "Диаметр 20 мм",
+                   "пластина CCMT09",
+                   "Доставка по РФ осуществляется"):
+        assert keeper in digest
+
+
+def test_digest_short_line_guard_keeps_longer_lines():
+    html = ("<html><body><p>Доставка</p>"
+            "<p>Условия доставки по всей России сегодня</p>"
+            "</body></html>")
+    digest = hx.extract_page_digest(html)
+    assert "Условия доставки по всей России сегодня" in digest
+    assert digest.strip() == "Условия доставки по всей России сегодня"
+
+
+def test_digest_junk_cleanup_keeps_cap(monkeypatch):
+    monkeypatch.setattr(hx, "COMPOSE_DIGEST_CHARS", 100)
+    digest = hx.extract_page_digest(BOILERPLATE_HTML)
+    assert len(digest) <= 100
