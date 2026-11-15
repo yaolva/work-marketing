@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.34
+// @version      1.3.35
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,22 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.35 changelog (structural ids immune to label locks, userscript-only):
+// root cause of DETAIL_TEXT silently stripped as "locked" since v1.3.21:
+// the rowLabel fallback leaks admin-page chrome (a ~2597-char dump
+// containing «Внешние сервисы») into DETAIL_TEXT's label, and that dump
+// matches the v1.3.21 labelPattern /код товара|внешн/i — so DETAIL_TEXT
+// arrived locked:true on every catalog card and the bridge stripped the
+// composed description. isLocked now (a) skips ALL labelPattern rules
+// for the fixed structural ids DETAIL_TEXT/_TYPE, PREVIEW_TEXT/_TYPE,
+// DETAIL_PICTURE, PREVIEW_PICTURE (named STRUCTURAL_FIELD_IDS list;
+// namePattern rules stay fully in force for every id) and (b)
+// belt-and-braces, matches no labelPattern when the label is longer than
+// MAX_LABEL_CHARS_FOR_LOCK (200 chars — a real row label is never that
+// long). Prior bans (NAME, CODE, PROP[555/359], XML_ID/EXTERNAL_ID,
+// CML2_BAR_CODE, CAT_BASE_QUANTITY, article/barcode/stock labels)
+// unchanged; snapshot/apply gates re-check the same isLocked, so the fix
+// takes effect on the next Send after the update.
 // v1.3.34 changelog (parent composer owner bar, userscript-only):
 // (a) the «Источники» input is now a multi-line textarea: 1 row tall by
 // default (as compact as the old input), expands to 4 rows on focus or
@@ -465,6 +481,26 @@
     { labelPattern: /^\s*(остаток|количество)/i }
   ];
 
+  // Fixed structural field ids (v1.3.35): the full-description blocks and
+  // their companions. Their snapshot row labels are unreliable (the
+  // rowLabel fallback leaks admin-page chrome — e.g. «Внешние сервисы» —
+  // into a ~2.5 KB dump), so labelPattern rules must NEVER lock these ids;
+  // a namePattern hit still locks them (none matches today, kept for
+  // explicit future bans).
+  var STRUCTURAL_FIELD_IDS = {
+    DETAIL_TEXT: true,
+    DETAIL_TEXT_TYPE: true,
+    PREVIEW_TEXT: true,
+    PREVIEW_TEXT_TYPE: true,
+    DETAIL_PICTURE: true,
+    PREVIEW_PICTURE: true
+  };
+
+  // A real row label is never this long; anything longer is a label-cell
+  // dump (scripts/menu chrome), never an identifier — labelPatterns must
+  // not match it (belt-and-braces alongside STRUCTURAL_FIELD_IDS).
+  var MAX_LABEL_CHARS_FOR_LOCK = 200;
+
   // Hidden inputs that ARE real snapshot fields (everything else hidden
   // is skipped: sessid, N-twins of checkboxes, BX internals, ...).
   var HIDDEN_FIELD_NAMES = ['PREVIEW_TEXT', 'DETAIL_PICTURE', 'PREVIEW_PICTURE'];
@@ -669,11 +705,19 @@
     // Retained third parameter: the mod-master NAME row passes lockExempt
     // (the PROP[104] row used to; removed in v1.3.5). The pipeline path
     // never passes it, so locked semantics are unchanged.
+    // v1.3.35: structural ids are immune to labelPatterns (their labels
+    // are unreliable fallback dumps); over-long labels match no
+    // labelPattern either. namePatterns stay fully in force for all ids.
     if (lockExempt) { return false; }
+    var structural = !!STRUCTURAL_FIELD_IDS[name];
+    var labelText = String(label || '');
+    var labelUsable = !structural &&
+        labelText.length <= MAX_LABEL_CHARS_FOR_LOCK;
     for (var i = 0; i < LOCKED_FIELDS.length; i++) {
       var rule = LOCKED_FIELDS[i];
       if (rule.namePattern && rule.namePattern.test(name || '')) { return true; }
-      if (rule.labelPattern && rule.labelPattern.test(label || '')) { return true; }
+      if (labelUsable && rule.labelPattern &&
+          rule.labelPattern.test(labelText)) { return true; }
     }
     return false;
   }

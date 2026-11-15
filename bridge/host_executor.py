@@ -205,8 +205,8 @@ def read_status(request_id):
 
 
 def write_status(request_id, state, attempts, error=None, result=None,
-                 invocations=0):
-    write_json_file(status_path(request_id), {
+                 invocations=0, note=None):
+    doc = {
         "request_id": request_id,
         "state": state,
         "attempts": attempts,
@@ -214,7 +214,10 @@ def write_status(request_id, state, attempts, error=None, result=None,
         "result": result,
         "error": error,
         "updated_at": utcnow_iso(),
-    })
+    }
+    if note is not None:
+        doc["note"] = note
+    write_json_file(status_path(request_id), doc)
 
 
 def pending_requests():
@@ -1287,6 +1290,146 @@ def process_batch(batch, profile, runner=default_runner, category=None):
     return outcomes
 
 
+def find_cached_compose_result(card_id):
+    """Newest result file for one card_id holding agent_items_raw.
+
+    Scans RESULT_DIR for "<safe_card_id>-*.json" (the request_id shape
+    server.compute_request_id builds, so same-card requests share the
+    prefix), newest mtime first; returns (path, data) for the first file
+    whose agent_items_raw is a non-empty list, else None. Never raises.
+    """
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(card_id or "")).strip("_")
+    if not safe:
+        return None
+    try:
+        names = os.listdir(RESULT_DIR)
+    except OSError:
+        return None
+    prefix = safe + "-"
+    candidates = []
+    for name in names:
+        if name.startswith(".tmp-") or not name.endswith(".json"):
+            continue
+        if not name.startswith(prefix):
+            continue
+        path = os.path.join(RESULT_DIR, name)
+        try:
+            if not os.path.isfile(path):
+                continue
+            candidates.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    candidates.sort()
+    for _, path in reversed(candidates):
+        try:
+            data = load_json_file(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        raw = data.get("agent_items_raw")
+        if isinstance(raw, list) and len(raw) > 0:
+            return path, data
+    return None
+
+
+def _cached_compose_urls(cached_data):
+    """Sorted canon owner_source_urls of the stored request behind a cache.
+
+    Resolves via the cached result's request_id back to its envelope in
+    REQUEST_DIR. Returns None when the envelope is missing/unreadable
+    (caller treats that as "no cache"), else the sorted sanitized list
+    (possibly empty).
+    """
+    rid = cached_data.get("request_id") \
+        if isinstance(cached_data, dict) else None
+    if not rid:
+        return None
+    try:
+        envelope = load_json_file(
+            os.path.join(REQUEST_DIR, str(rid) + ".json"))
+    except (OSError, ValueError):
+        return None
+    payload = envelope.get("payload") \
+        if isinstance(envelope, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    return sorted(sanitize_owner_urls(payload.get("owner_source_urls")))
+
+
+def revalidate_compose_from_cache(item, profile, category):
+    """Serve one compose_parent card from cache; True when served.
+
+    When the newest stored result for this card_id holds non-empty
+    agent_items_raw AND its stored request's owner_source_urls equal the
+    new request's (compared as sorted canon lists), the agent is SKIPPED:
+    the stored raw items are re-run through validate_fill_plan +
+    attach_brand_ids (exactly the normal-path calls, under the current
+    code and against the NEW snapshot) and the result file is rewritten
+    under the new request_id. Anything else (not a compose card, no
+    stored result, links differ) returns False for the normal path.
+    """
+    payload = item.get("payload", {}) if isinstance(item, dict) else {}
+    if not is_compose_parent(payload):
+        return False
+    rid = item.get("request_id", "") if isinstance(item, dict) else ""
+    card_id = payload.get("card_id") if isinstance(payload, dict) else None
+    found = find_cached_compose_result(card_id)
+    if found is None:
+        return False
+    _, cached_data = found
+    old_urls = _cached_compose_urls(cached_data)
+    if old_urls is None:
+        return False
+    new_urls = sorted(sanitize_owner_urls(
+        payload.get("owner_source_urls")
+        if isinstance(payload, dict) else None))
+    if old_urls != new_urls:
+        return False
+    raw_items = cached_data.get("agent_items_raw")
+    raw_copy = json.loads(json.dumps(raw_items))
+    report = validate_fill_plan({"items": raw_copy}, payload, profile)
+    try:
+        brand_items, brand_attached = attach_brand_ids(
+            report["items"],
+            payload.get("fields", [])
+            if isinstance(payload, dict) else [],
+            load_brand_dict(BRAND_DICT_PATH))
+    except Exception:
+        brand_items, brand_attached = report["items"], 0
+    result = {
+        "request_id": rid,
+        "card_id": payload.get("card_id")
+        if isinstance(payload, dict) else None,
+        "category": category or CATEGORY,
+        "produced_at": utcnow_iso(),
+        "agent": FILLDRAFT_AGENT,
+        "model": MODEL or "session-default",
+        "attempts": 0,
+        "fill_plan": {"items": brand_items},
+        "brand_ids_attached": brand_attached,
+        "validation": {
+            "stripped_locked": report["stripped_locked"],
+            "dropped": report["dropped"],
+            "forced_review": report["forced_review"],
+        },
+        "agent_items_raw": raw_items,
+    }
+    write_json_file(result_path(rid), result)
+    prior = read_status(rid)
+    try:
+        attempts = int(prior.get("attempts", 0))
+    except (TypeError, ValueError):
+        attempts = 0
+    write_status(rid, "done", attempts,
+                 result=os.path.basename(result_path(rid)),
+                 invocations=0,
+                 note="revalidated from cache (no agent run)")
+    print("executor: %s revalidated from cache "
+          "(compose re-send, no agent run)" % (rid,), flush=True)
+    return True
+
+
 def _plan_category_jobs(pending, registry, profiles, fallback_profile):
     """Group pending items by resolved category, chunked to BATCH_SIZE.
 
@@ -1405,7 +1548,19 @@ def run_once(runner=default_runner):
                  live[i:i + BATCH_SIZE])
                 for i in range(0, len(live), BATCH_SIZE)]
     for slug, profile, batch in jobs:
-        outcomes = process_batch(batch, profile, runner, slug)
+        # Compose re-send fast path (v1.3.35 recovery): a compose_parent
+        # card whose links match a stored result is revalidated from
+        # cache inside revalidate_compose_from_cache (no agent run) and
+        # leaves the batch before any `opencode run` invocation.
+        rest = []
+        for item in batch:
+            if revalidate_compose_from_cache(item, profile, slug):
+                summary["done"] += 1
+            else:
+                rest.append(item)
+        if not rest:
+            continue
+        outcomes = process_batch(rest, profile, runner, slug)
         # Actual `opencode run` calls: counted ONCE per batch (every
         # request in a batch shares the same invocations count, so summing
         # per-request would multiply one call by the batch size).
