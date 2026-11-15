@@ -108,7 +108,13 @@ Method:
   → GOST/ISO per the category → web search; still missing → leave the
   cell EMPTY (never invent). Compose DETAIL_TEXT: intro paragraph(s)
   mirroring the exemplar's block order and retail style (paraphrase, no
-  verbatim marketing) + the size table; length consistent with the
+  verbatim marketing) + the «Размеры» <h2 style="text-align: justify;">
+  (same justify style as the exemplar), then ALWAYS the EMPTY placeholder
+  paragraph <p style="text-align: center;"></p> immediately BEFORE the
+  horizontal size table — it stays EMPTY (no text, no <br>, nothing
+  inside; the owner pastes the product drawing/scheme image there; this
+  mirrors the real parent exemplars where the drawing sits before the
+  table); length consistent with the
   exemplar (~9000-11000 chars). Then the other 5 blocks per the EXISTING
   rules (PROP[468] features list, no sizes; META TITLE = name + «купить
   в Москве»; META KEYWORDS; META DESCRIPTION = name + purpose +
