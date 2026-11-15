@@ -173,3 +173,174 @@ def test_default_runner_passes_exemplar_file(monkeypatch, tmp_path):
              for i, token in enumerate(captured["cmd"][:-1])
              if token == "--file"]
     assert exemplar in files
+
+
+# ---- execution-based (R/L) exemplar selection ----
+
+def _write_turning_set(exdir, with_l=True, with_r=True, with_base=True):
+    if with_base:
+        _write_exemplar(os.path.join(exdir, "turning-tools.html"),
+                        "<p>base exemplar</p>")
+    if with_r:
+        _write_exemplar(os.path.join(exdir, "turning-tools-R.html"),
+                        "<p>right exemplar</p>")
+    if with_l:
+        _write_exemplar(os.path.join(exdir, "turning-tools-L.html"),
+                        "<p>left exemplar</p>")
+
+
+def _exdir_with_set(monkeypatch, tmp_path, **kwargs):
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    _write_turning_set(exdir, **kwargs)
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    return exdir
+
+
+def test_exemplar_left_name_picks_L(monkeypatch, tmp_path):
+    exdir = _exdir_with_set(monkeypatch, tmp_path)
+    for name in ("Резец расточной SVJCL левый",
+                 "Резец ЛЕВЫЙ SVJCL",
+                 "державка левое исполнение",
+                 "SVJCL левого исполнения"):
+        assert hx.compose_exemplar_path("turning-tools", name) == \
+            os.path.join(exdir, "turning-tools-L.html")
+
+
+def test_exemplar_right_or_plain_name_picks_R(monkeypatch, tmp_path):
+    exdir = _exdir_with_set(monkeypatch, tmp_path)
+    for name in ("Резец расточной SVJCR правый",
+                 "Резец расточной SVJCR",
+                 "державка SCLCR",
+                 None, "", "  "):
+        assert hx.compose_exemplar_path("turning-tools", name) == \
+            os.path.join(exdir, "turning-tools-R.html")
+
+
+def test_exemplar_missing_L_falls_back_to_base(monkeypatch, tmp_path):
+    exdir = _exdir_with_set(monkeypatch, tmp_path, with_l=False)
+    assert hx.compose_exemplar_path("turning-tools", "SVJCL левый") == \
+        os.path.join(exdir, "turning-tools.html")
+
+
+def test_exemplar_missing_execution_files_falls_back_to_newest(
+        monkeypatch, tmp_path):
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    old = os.path.join(exdir, "other.html")
+    _write_exemplar(old)
+    os.utime(old, (1700000000, 1700000000))
+    new = os.path.join(exdir, "turning-tools.html")
+    _write_exemplar(new)
+    os.utime(new, (1700000001, 1700000001))
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    # лев name but no L file: base slug file wins over newest logic
+    assert hx.compose_exemplar_path("turning-tools", "SVJCL левый") == new
+
+
+def test_exemplar_no_base_falls_back_to_newest(monkeypatch, tmp_path):
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    old = os.path.join(exdir, "aaa.html")
+    _write_exemplar(old)
+    os.utime(old, (1700000000, 1700000000))
+    new = os.path.join(exdir, "zzz.html")
+    _write_exemplar(new)
+    os.utime(new, (1700000001, 1700000001))
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    assert hx.compose_exemplar_path("turning-tools", "SVJCL левый") == new
+    assert hx.compose_exemplar_path("turning-tools", "SVJCR правый") == new
+
+
+def test_exemplar_missing_everything_means_none_never_raises(
+        monkeypatch, tmp_path):
+    """Absent dir: None for any parent name (never raises, even for
+    non-string names)."""
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR",
+                        str(tmp_path / "no-such-dir"))
+    assert hx.compose_exemplar_path("turning-tools", "SVJCL левый") is None
+    assert hx.compose_exemplar_path("turning-tools", None) is None
+    assert hx.compose_exemplar_path("turning-tools", 12345) is None
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    _write_exemplar(os.path.join(exdir, "turning-tools-R.html"))
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    assert hx.compose_exemplar_path("turning-tools", 12345) == \
+        os.path.join(exdir, "turning-tools-R.html")
+
+
+def test_exemplar_non_turning_category_ignores_parent_name(
+        monkeypatch, tmp_path):
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    drills = os.path.join(exdir, "drills.html")
+    _write_exemplar(drills)
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    assert hx.compose_exemplar_path("drills", "Сверло левое") == drills
+
+
+def _compose_payload_with_name(name):
+    payload = compose_payload()
+    payload["fields"] = list(payload["fields"]) + [
+        {"label": "Название:", "field_id": "NAME", "type": "text",
+         "options": None, "value": name, "locked": True},
+    ]
+    return payload
+
+
+def test_batch_entry_left_name_gets_L_file(monkeypatch, tmp_path):
+    exdir = _exdir_with_set(monkeypatch, tmp_path)
+    dest = str(tmp_path / "batch.json")
+    hx.build_batch_file(
+        [{"request_id": "rid-left",
+          "payload": _compose_payload_with_name(
+              "Резец расточной SVJCL левый")}],
+        PROFILE, dest, category="turning-tools")
+    with open(dest, encoding="utf-8") as f:
+        doc = json.load(f)
+    assert doc["batch"][0]["exemplar_file"] == \
+        os.path.join(exdir, "turning-tools-L.html")
+
+
+def test_batch_entry_right_name_gets_R_file(monkeypatch, tmp_path):
+    exdir = _exdir_with_set(monkeypatch, tmp_path)
+    dest = str(tmp_path / "batch.json")
+    hx.build_batch_file(
+        [{"request_id": "rid-right",
+          "payload": _compose_payload_with_name(
+              "Резец расточной SVJCR правый")}],
+        PROFILE, dest, category="turning-tools")
+    with open(dest, encoding="utf-8") as f:
+        doc = json.load(f)
+    assert doc["batch"][0]["exemplar_file"] == \
+        os.path.join(exdir, "turning-tools-R.html")
+
+
+def test_required_marked_note_is_execution_aware(monkeypatch, tmp_path):
+    """Post-process chain threads parent_name: the L exemplar's own
+    plate marked block wins for a лев parent name."""
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    _write_exemplar(
+        os.path.join(exdir, "turning-tools-R.html"),
+        '<p style="text-align: justify;">Серия SCLCR.</p>'
+        '<p style="text-align: justify;" class="marked">Данная линейка '
+        'представлена строго в правом исполнении (R).</p>'
+        '<h2 style="text-align: justify;">Размеры</h2>')
+    left_plate = ('<p style="text-align: justify;" class="marked">Пластины '
+                  'в комплект поставки не входят, подбираются отдельно '
+                  'под материал.</p>')
+    _write_exemplar(
+        os.path.join(exdir, "turning-tools-L.html"),
+        '<p style="text-align: justify;">Серия SVJCL.</p>' + left_plate +
+        '<h2 style="text-align: justify;">Размеры</h2>')
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    assert hx.required_marked_note("turning-tools",
+                                   "Резец SVJCL левый") == left_plate
+    # no name (or a right name): R exemplar has no plate block, so the
+    # house-standard plate sentence is ensured instead
+    assert hx.required_marked_note("turning-tools") == \
+        hx.MARKED_PLATE_NOTE_HTML
+    assert hx.required_marked_note("turning-tools",
+                                   "Резец SVJCR правый") == \
+        hx.MARKED_PLATE_NOTE_HTML

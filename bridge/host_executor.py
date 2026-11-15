@@ -183,9 +183,11 @@ CATALOG_DIR = os.environ.get("PIPELINE_CATALOG_DIR",
 # Durable parent-description exemplar (committed knowledge, mirrored into
 # the container via the ./knowledge bind-mount): the COMPLETE DETAIL_TEXT
 # of the richest real parent, one .html per category slug
-# (knowledge/compose_exemplars/<slug>.html). Compose_parent cards get the
-# slug-matching file attached as a separate --file (style/structure
-# reference only, never a fact source); no slug match falls back to the
+# (knowledge/compose_exemplars/<slug>.html); turning-tools additionally
+# carries per-execution files (<slug>-R.html / <slug>-L.html, picked by
+# the parent NAME containing «лев»). Compose_parent cards get the
+# resolved file attached as a separate --file (style/structure
+# reference only, never a fact source); no match falls back to the
 # newest .html in the dir; absent dir means no attach (no crash).
 COMPOSE_EXEMPLAR_DIR = os.environ.get("PIPELINE_COMPOSE_EXEMPLAR_DIR",
                                       os.path.join(REPO_ROOT, "knowledge",
@@ -590,12 +592,17 @@ def catalog_pdf_path(catalog_dir=None):
     return os.path.join(target, pdfs[-1])
 
 
-def compose_exemplar_path(category=None, exemplar_dir=None):
+def compose_exemplar_path(category=None, parent_name=None,
+                          exemplar_dir=None):
     """Durable parent-description exemplar for compose cards (host path).
 
-    Slug match first (<category>.html in the exemplar dir), else the
-    newest .html in the dir; absent dir or no .html files means None —
-    the caller simply omits the attach. Never raises.
+    Turning-tools cards resolve by parent execution: a parent name
+    containing «лев» (case-insensitive) takes turning-tools-L.html,
+    anything else takes turning-tools-R.html; a missing execution file
+    falls through to the legacy chain below. Other categories keep the
+    legacy behavior: slug match first (<category>.html in the exemplar
+    dir), else the newest .html in the dir; absent dir or no .html
+    files means None — the caller simply omits the attach. Never raises.
     """
     target = exemplar_dir or COMPOSE_EXEMPLAR_DIR
     if not os.path.isabs(target):
@@ -609,9 +616,18 @@ def compose_exemplar_path(category=None, exemplar_dir=None):
              and os.path.isfile(os.path.join(target, name))]
     if not htmls:
         return None
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                  str(category)).strip("_") if category else ""
+    if slug == "turning-tools":
+        if parent_name and "лев" in str(parent_name).casefold():
+            wanted_exec = "turning-tools-L.html"
+        else:
+            wanted_exec = "turning-tools-R.html"
+        for name in htmls:
+            if name == wanted_exec:
+                return os.path.join(target, name)
     if category:
-        wanted = re.sub(r"[^A-Za-z0-9_-]+", "_",
-                        str(category)).strip("_") + ".html"
+        wanted = slug + ".html"
         for name in htmls:
             if name == wanted:
                 return os.path.join(target, name)
@@ -1170,7 +1186,10 @@ def _batch_card_entry(item, profile, category):
         entry["owner_reference"] = owner_reference_line(owner_urls)
     if is_compose_parent(payload):
         entry["compose_parent"] = True
-        exemplar = compose_exemplar_path(category or CATEGORY)
+        parent_name = identity_of(payload).get("name") \
+            if isinstance(payload, dict) else None
+        exemplar = compose_exemplar_path(category or CATEGORY,
+                                         parent_name)
         if exemplar:
             entry["exemplar_file"] = exemplar
     attached = item.get("compose_attachments") \
@@ -1743,6 +1762,155 @@ def apply_drawing_placeholder(items):
     return items
 
 
+# Owner-standard plate-exclusion marked note (series-neutral template
+# boilerplate, exempt from the paraphrase rule — same standing as the
+# DRAWING_PLACEHOLDER above). It is the REQUIRED standalone block after
+# the intro <p>s and before the first <h2> (the exemplar position).
+# NOTE (replan vs the task letter, documented): the task assumes the
+# turning-tools exemplar's marked block IS this plate sentence, but the
+# committed exemplar's marked block is series-specific instead
+# ("Данная линейка представлена строго в правом конструктивном
+# исполнении (R)…" — false for left-hand series such as SVQCL), while
+# its plate wording sits in an UNMARKED paragraph. Verbatim-injecting
+# the exemplar's marked block would therefore plant a false handedness
+# claim into other series. So the post-process ensures the PLATE note:
+# the exemplar's own marked block when it carries the plate sentence
+# (verbatim — this also tracks a future exemplar refresh automatically),
+# else this house-standard sentence (never a series-specific claim).
+MARKED_PLATE_NOTE_HTML = (
+    '<p style="text-align: justify;" class="marked">'
+    "Сменные твердосплавные пластины (СМП) в комплект поставки "
+    "не входят и подбираются отдельно в соответствии с "
+    "обрабатываемым материалом, геометрией стружколома и режимами "
+    "резания.</p>"
+)
+# Canon core of the plate sentence: a marked block counts as "the plate
+# note" when its stripped text carries both halves (whitespace- and
+# case-tolerant).
+_MARKED_PLATE_CORE_RES = (
+    re.compile(r"комплект\w*\s+поставк\w*\s+не\s+вход\w+",
+               flags=re.IGNORECASE),
+    re.compile(r"подбира\w+\s+отдельно", flags=re.IGNORECASE),
+)
+_MARKED_P_RE = re.compile(
+    r"<p\b[^>]*\bclass\s*=\s*[\"'][^\"']*\bmarked\b[^\"']*[\"'][^>]*>"
+    r".*?</p\s*>",
+    flags=re.IGNORECASE | re.DOTALL)
+_H2_OPEN_RE = re.compile(r"<h2\b", flags=re.IGNORECASE)
+_P_CLOSE_RE = re.compile(r"</p\s*>", flags=re.IGNORECASE)
+
+
+def _canon_text(html_text):
+    """Whitespace/case-folded plain text of an HTML fragment."""
+    text = re.sub(r"<[^>]+>", " ", html_text or "")
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def extract_marked_blocks(exemplar_html):
+    """Verbatim <p ... class="marked" ...>...</p> blocks, in order."""
+    if not isinstance(exemplar_html, str) or not exemplar_html:
+        return []
+    return _MARKED_P_RE.findall(exemplar_html)
+
+
+def _is_plate_note_block(marked_html):
+    """True when a marked block carries the plate-exclusion sentence."""
+    text = _canon_text(marked_html)
+    return all(expr.search(text) for expr in _MARKED_PLATE_CORE_RES)
+
+
+def required_marked_note(category=None, parent_name=None):
+    """The marked block the compose post-process must ensure, or None.
+
+    Reads the category exemplar via compose_exemplar_path (execution-aware
+    for turning-tools: the parent name picks the R/L file): its own
+    plate marked block wins when present (verbatim); else the
+    house-standard MARKED_PLATE_NOTE_HTML (the turning-tools exemplar
+    convention is known to include a marked note). No exemplar file (or
+    an unreadable one, or one with NO marked block at all — i.e. a
+    category whose convention has no marked notes) means None: skip
+    silently, never invent.
+    """
+    path = compose_exemplar_path(category or CATEGORY, parent_name)
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            exemplar_html = f.read()
+    except OSError:
+        return None
+    marked = extract_marked_blocks(exemplar_html)
+    if not marked:
+        return None
+    for block in marked:
+        if _is_plate_note_block(block):
+            return block
+    return MARKED_PLATE_NOTE_HTML
+
+
+def ensure_marked_note(detail_html, category=None, parent_name=None):
+    """Insert the required marked note at the exemplar position.
+
+    Pure string op, idempotent: non-string values pass through; when
+    the composed DETAIL_TEXT already contains the required block's text
+    (whitespace-tolerant — covers verbatim copies with different
+    newlines) it is returned unchanged; otherwise the required block is
+    inserted AFTER the last intro </p> and BEFORE the first <h2>. No
+    <h2> (degenerate compose) falls back to before the first <table>,
+    else the block is appended. A folded paraphrase inside an intro
+    paragraph does NOT count as present — the owner requires the
+    standalone verbatim block even then.
+    """
+    if not isinstance(detail_html, str) or not detail_html:
+        return detail_html
+    required = required_marked_note(category, parent_name)
+    if not required:
+        return detail_html
+    if _canon_text(required) in _canon_text(detail_html):
+        return detail_html
+    anchor = _H2_OPEN_RE.search(detail_html)
+    if anchor is not None:
+        closes = list(_P_CLOSE_RE.finditer(detail_html, 0, anchor.start()))
+        if closes:
+            pos = closes[-1].end()
+            return detail_html[:pos] + required + detail_html[pos:]
+        return detail_html[:anchor.start()] + required \
+            + detail_html[anchor.start():]
+    table = _TABLE_OPEN_RE.search(detail_html)
+    if table is not None:
+        return detail_html[:table.start()] + required \
+            + detail_html[table.start():]
+    return detail_html + required
+
+
+def apply_compose_post_process(items, category=None, parent_name=None):
+    """Both deterministic compose DETAIL_TEXT fixes, in place, in order.
+
+    Marked-note first, then the drawing placeholder (positions do not
+    interact: the note lands after the intro <p>s, the placeholder
+    immediately before the size table). Operates on one validated item
+    list (the served fill_plan items); returns the same list for
+    call-chaining. Non-DETAIL_TEXT entries and missing/non-string
+    values are untouched. The category threads through from the batch
+    job so the exemplar lookup is category-resolved; the parent name
+    threads through from the current request identity so the lookup is
+    execution-aware (turning-tools R/L).
+    """
+    if not isinstance(items, list):
+        return items
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("field_id") != "DETAIL_TEXT":
+            continue
+        value = entry.get("value")
+        if isinstance(value, str) and value:
+            value = ensure_marked_note(value, category, parent_name)
+            entry["value"] = inject_drawing_placeholder(value)
+    return items
+
+
 def batch_temp_file():
     """A writable temp path for the batch prompt file.
 
@@ -1907,10 +2075,22 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                                  if isinstance(item, dict) else {}):
                 result["prompt_fingerprint"] = \
                     compose_prompt_fingerprint()
-                # Deterministic owner requirement: the empty centered
-                # drawing placeholder immediately before the size table
-                # (the agent kept dropping it, so it is injected here).
-                apply_drawing_placeholder(brand_items)
+                # Deterministic compose post-process (the agent kept
+                # dropping them, so they are injected here): the required
+                # marked note at the exemplar position, then the empty
+                # centered drawing placeholder immediately before the
+                # size table. Category threads through for the
+                # category-resolved exemplar lookup; the parent name is
+                # resolved from the CURRENT request identity (the stored
+                # result carries no name) for the execution-aware (R/L)
+                # lookup.
+                _pp_payload = item.get("payload") \
+                    if isinstance(item, dict) else None
+                _pp_name = identity_of(_pp_payload).get("name") \
+                    if isinstance(_pp_payload, dict) else None
+                apply_compose_post_process(brand_items,
+                                           category or CATEGORY,
+                                           _pp_name)
             write_json_file(result_path(rid), result)
             outcomes[rid]["ok"] = True
             outcomes[rid]["result_file"] = os.path.basename(result_path(rid))
@@ -2050,9 +2230,13 @@ def revalidate_compose_from_cache(item, profile, category):
             load_brand_dict(BRAND_DICT_PATH))
     except Exception:
         brand_items, brand_attached = report["items"], 0
-    # Same deterministic placeholder as the fresh compose path above:
-    # the revalidated plan serves the table with the drawing slot.
-    apply_drawing_placeholder(brand_items)
+    # Same deterministic post-process as the fresh compose path above:
+    # the marked note plus the drawing slot. The parent name comes from
+    # the CURRENT request identity (the cached result carries no name).
+    _pp_name = identity_of(payload).get("name") \
+        if isinstance(payload, dict) else None
+    apply_compose_post_process(brand_items, category or CATEGORY,
+                               _pp_name)
     result = {
         "request_id": rid,
         "card_id": payload.get("card_id")

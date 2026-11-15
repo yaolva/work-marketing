@@ -111,12 +111,26 @@ Method:
   <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
   with a <th> header row (one <th> per column above) and one data row
   per link (designation in <b> in the first cell). An EXEMPLAR parent
-  description is attached — mirror its block order and styles EXACTLY.
+  description is attached — it matches this series' execution (R/L):
+  mirror its block order and styles EXACTLY, and mirror its marked-note
+  <p class="marked"> blocks VERBATIM — they are the owner's template
+  notes (style/boilerplate, exempt from the paraphrase rule; never fold
+  them into the intro, never drop their class="marked").
   DETAIL_TEXT BLOCK CHECKLIST (MUST — this spec is authoritative even
   when the exemplar file is missing). The DETAIL_TEXT value is INVALID
   unless it contains EXACTLY these blocks in this order:
   (1) 2-4 intro <p style="text-align: justify;">…</p> (tool class +
-  purpose; fold plate-exclusion/left-execution notes here);
+  purpose; series-specific execution notes such as left/right hand may
+  be adapted into the intro); then ALWAYS the REQUIRED standalone
+  marked-note block
+  <p style="text-align: justify;" class="marked">Сменные твердосплавные пластины (СМП) в комплект поставки не входят и подбираются отдельно в соответствии с обрабатываемым материалом, геометрией стружколома и режимами резания.</p>
+  — copy this sentence VERBATIM (it is the owner's standard template
+  note: style/boilerplate, exempt from the paraphrase rule; it contains
+  no banned content). It stands as its own block AFTER the last intro
+  <p> and BEFORE the first <h2> (the exemplar position: the exemplar's
+  marked <p class="marked"> block sits between the intro paragraphs and
+  the first heading); NEVER fold its text into an intro paragraph;
+  NEVER drop its class="marked";
   (2) <h2 style="text-align: justify;">Преимущества</h2> +
   <ul style="text-align: justify;">…</ul> with 5-6 <li> items;
   (3) <h2 style="text-align: justify;">Сферы применения</h2> +

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.35
+// @version      1.3.36
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,36 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.36 changelog (bridge rich-text fallback + canonical routing +
+// SEO INHERITED-twin fix, userscript-only):
+// applying an IPROPERTY_TEMPLATES[…][TEMPLATE] value now ALSO ensures
+// its [INHERITED] twin checkbox is CHECKED (override for this element,
+// inheritance OFF — native click so the inline Bitrix onclick runs,
+// setter+change fallback; best-effort, never fails the apply). Reason:
+// with inheritance ON (twin unchecked) Bitrix drops the per-element
+// template on save — the applied value silently vanished («через раз»:
+// customized cards kept it, inheriting cards lost it). Spec-wording
+// note: CHECKED is the keep-the-value state (hidden-Y + checkbox-N
+// pair; saved owner pages show checked twins next to custom text) —
+// unchecking would re-enable inheritance and lose the value.
+// the composed-plan DETAIL_TEXT / «Особенности» / SEO flakiness
+// («поле-редактор не найдено», visual-editor missing/unready in source
+// mode): the bridge applyRichText path now mirrors the mod-master desc
+// writer — editor first, then the shared textarea fallback
+// (richTextareaFallback: bxed_<id> / exact-name / canonical-PROP
+// textarea lookup, native setter + input/change with bubbles,
+// editor-aware read-back verify). Only BOTH paths failing reports
+// manual; a fallback write under an owned editor still reports
+// needs_manual (never a fake ok — the save may prefer editor content).
+// Same fallback now serves verbatim PROP_468__/PROP_506__ ids.
+// Routing: canonical PROP[468]/PROP[506] (the agent sometimes emits
+// them, the bridge validator tolerates them) join the rich-text path
+// instead of dead-ending in the dropdown fallback; every other
+// canonical id keeps today's behavior. SEO
+// IPROPERTY_TEMPLATES[…][TEMPLATE] ids verified plain-text (no editor
+// dependency) — unchanged. DETAIL_TEXT_TYPE untouched.
+// modmApplyDescTextarea delegates write+verify to the shared core
+// (its messages unchanged).
 // v1.3.35 changelog (structural ids immune to label locks, userscript-only):
 // root cause of DETAIL_TEXT silently stripped as "locked" since v1.3.21:
 // the rowLabel fallback leaks admin-page chrome (a ~2597-char dump
@@ -2300,6 +2330,105 @@
     }
   }
 
+  // Shared textarea fallback for editor-backed fields (DETAIL_TEXT,
+  // PROP_468__... / PROP_506__... verbatim, PROP[468] / PROP[506]
+  // canonical — the agent emits either form and the bridge validator
+  // tolerates both). Lookup order: the bxed_<id> editor textarea, then
+  // any exact-name textarea, then the first live textarea whose name
+  // canonicalizes to the same id (modmCanonFieldName semantics, cf.
+  // bridge snapshot_code). Template-row clones never match.
+  function findRichTextarea(fieldId) {
+    var ta = null;
+    try { ta = document.getElementById('bxed_' + fieldId); } catch (e) {}
+    if (ta && (ta.tagName || '').toLowerCase() === 'textarea') { return ta; }
+    var els = null;
+    try { els = findFieldElements(fieldId); } catch (e2) { els = null; }
+    if (els) {
+      for (var i = 0; i < els.length; i++) {
+        if ((els[i].tagName || '').toLowerCase() === 'textarea') {
+          return els[i];
+        }
+      }
+    }
+    var want = null;
+    try { want = modmCanonFieldName(fieldId); } catch (e3) { want = null; }
+    if (want && /^(PROP\[\d+\]|DETAIL_TEXT)$/.test(want)) {
+      var all = null;
+      try { all = document.querySelectorAll('textarea[name]'); } catch (e4) {}
+      if (all) {
+        for (var j = 0; j < all.length; j++) {
+          if (isTemplateNode(all[j])) { continue; }
+          var nm = '';
+          try { nm = all[j].getAttribute('name') || ''; } catch (e5) { continue; }
+          var canon = '';
+          try { canon = modmCanonFieldName(nm); } catch (e6) { continue; }
+          if (canon === want) { return all[j]; }
+        }
+      }
+    }
+    return null;
+  }
+
+  // Direct write into the rich field's textarea (native setter +
+  // input/change, bubbles) with editor-aware read-back. Shared by the
+  // bridge rich-text path (source mode + every editor-failure fallback)
+  // and the mod-master desc writer. Reports ok ONLY on read-back
+  // match; otherwise needs_manual — never a fake ok.
+  function richTextareaFallback(fieldId, html, done) {
+    var text = String(html === null || html === undefined ? '' : html);
+    if (!text.trim()) {
+      done({ status: 'fail', message: 'пустое значение' });
+      return;
+    }
+    var ta = null;
+    try { ta = findRichTextarea(fieldId); } catch (e) {}
+    if (!ta) {
+      done({ status: 'needs_manual',
+             message: 'поле-редактор не найдено — заполните вручную' });
+      return;
+    }
+    var res = null;
+    try { res = applyTextControl(ta, text); }
+    catch (e2) {
+      res = { status: 'fail', message: 'запись не удалась (' + e2 + ')' };
+    }
+    if (!res || res.status !== 'ok') {
+      done({ status: 'needs_manual',
+             message: 'поле не приняло значение — заполните вручную' });
+      return;
+    }
+    // Editor-aware verify: in visual mode the live content may sit in
+    // the BXHtmlEditor instance, in source mode in the textarea itself.
+    var back = '';
+    try { back = snapshotTextareaValue(ta, fieldId) || ''; }
+    catch (e3) {}
+    var chunk = '';
+    try { chunk = stripTags(text).slice(0, 60); } catch (e4) {}
+    if (back && chunk && stripTags(back).indexOf(chunk.slice(0, 40)) !== -1) {
+      done({ status: 'ok',
+             message: 'применено ✓ (напрямую в поле, проверено чтением)' });
+      return;
+    }
+    done({ status: 'needs_manual',
+           message: 'записано в поле, но чтение не подтвердило — проверьте вручную' });
+  }
+
+  // Editor-owned field whose editor would not take the value: last
+  // resort is the shared textarea fallback. A verified direct write
+  // still reports needs_manual, not ok — the save may prefer the
+  // editor content, so the owner must eyeball it before saving.
+  function richFallbackAsManual(fieldId, html, done, why) {
+    richTextareaFallback(fieldId, html, function (res2) {
+      if (res2 && res2.status === 'ok') {
+        done({ status: 'needs_manual',
+               message: why + ', записано напрямую в поле — ' +
+                        'проверьте визуально перед сохранением' });
+        return;
+      }
+      done(res2);
+    });
+  }
+
   function applyRichText(fieldId, value, done) {
     var html = String(value === null || value === undefined ? '' : value);
     if (!html.trim()) {
@@ -2307,27 +2436,17 @@
       return;
     }
     if (!isEditorOwned(fieldId)) {
-      // Plain-text mode (or editor absent): native setter on the textarea.
-      var els = findFieldElements(fieldId);
-      var ta = null;
-      for (var i = 0; i < els.length; i++) {
-        if ((els[i].tagName || '').toLowerCase() === 'textarea') { ta = els[i]; break; }
-      }
-      if (ta) {
-        done(applyTextControl(ta, html));
-      } else {
-        done({ status: 'needs_manual',
-               message: 'поле-редактор не найдено — заполните вручную' });
-      }
+      // Plain-text mode (or editor absent): straight to the field.
+      richTextareaFallback(fieldId, html, done);
       return;
     }
-    // Visual mode: editor-only path. The hidden textarea is NEVER touched
-    // directly — a half-write there would be lost on save. If the editor
-    // cannot take the value, the field goes to needs_manual.
+    // Visual mode: editor-first. The hidden textarea is NOT written
+    // directly here — a half-write there would be lost on save. Every
+    // editor failure below falls back to the shared textarea writer
+    // (which still reports needs_manual under an owned editor).
     var ed = editorFor(fieldId);
     if (!ed) {
-      done({ status: 'needs_manual',
-             message: 'редактор недоступен — заполните вручную (частичная запись не выполнялась)' });
+      richFallbackAsManual(fieldId, html, done, 'редактор недоступен');
       return;
     }
     function verify() {
@@ -2349,11 +2468,16 @@
       try {
         ed.SetContent(html, true);
       } catch (e) {
-        done({ status: 'needs_manual',
-               message: 'редактор отклонил запись (' + e + ') — заполните вручную' });
+        richFallbackAsManual(fieldId, html, done, 'редактор отклонил запись');
         return;
       }
-      done(verify());
+      var v = verify();
+      if (v && v.status === 'ok') {
+        done(v);
+        return;
+      }
+      richFallbackAsManual(fieldId, html, done,
+                           'редактор не подтвердил сохранение');
     }
     var inited = false;
     try { inited = !!(ed.sandbox && ed.sandbox.inited); } catch (e) {}
@@ -2366,8 +2490,8 @@
     var timer = setTimeout(function () {
       if (!finished) {
         finished = true;
-        done({ status: 'needs_manual',
-               message: 'редактор не инициализировался — заполните вручную' });
+        richFallbackAsManual(fieldId, html, done,
+                             'редактор не инициализировался');
       }
     }, FILL_EDITOR_WAIT_MS);
     function onReady() {
@@ -2385,14 +2509,12 @@
       } else {
         clearTimeout(timer);
         finished = true;
-        done({ status: 'needs_manual',
-               message: 'нет шины событий BX — заполните вручную' });
+        richFallbackAsManual(fieldId, html, done, 'нет шины событий BX');
       }
     } catch (e) {
       clearTimeout(timer);
       finished = true;
-      done({ status: 'needs_manual',
-             message: 'редактор недоступен (' + e + ') — заполните вручную' });
+      richFallbackAsManual(fieldId, html, done, 'редактор недоступен');
     }
   }
 
@@ -2479,6 +2601,79 @@
     }, FILL_DROPDOWN_WAIT_MS);
   }
 
+  // SEO template twin: every IPROPERTY_TEMPLATES[…][TEMPLATE]
+  // textarea has an [INHERITED] twin checkbox («Изменить для этого
+  // элемента») on the same card. While inheritance is ON (twin
+  // unchecked) Bitrix drops the per-element template on save, so an
+  // applied value silently vanishes. Before writing a TEMPLATE value
+  // the twin is therefore ensured CHECKED (override for this element =
+  // inheritance OFF): native click first so the inline Bitrix onclick
+  // (updateInheritedPropertiesTemplates) runs, native checked setter +
+  // change event + direct Bitrix refresh as fallback. Best-effort: a
+  // missing twin never fails the apply.
+  // NOTE on naming: CHECKED is the keep-the-value state (hidden Y +
+  // checkbox value-N pair: checked submits N = do-not-inherit; the
+  // saved owner pages show checked twins next to custom template
+  // text). An unchecked twin would re-enable inheritance and lose the
+  // value on save.
+  var SEO_TEMPLATE_RE = /^IPROPERTY_TEMPLATES\[.+\]\[TEMPLATE\]$/;
+  function ensureSeoTwinChecked(fieldId) {
+    // Returns 'flipped' (was off, now on), 'already' (was already on),
+    // or '' (not applicable / no twin / could not set).
+    var twinName = '';
+    try {
+      if (!SEO_TEMPLATE_RE.test(String(fieldId))) { return ''; }
+      twinName = String(fieldId).replace(/\[TEMPLATE\]$/, '[INHERITED]');
+    } catch (e) { return ''; }
+    var twin = null;
+    try {
+      var list = document.querySelectorAll(
+        '[name="' + cssEscape(twinName) + '"]');
+      for (var i = 0; i < list.length; i++) {
+        if (isTemplateNode(list[i])) { continue; }
+        if ((list[i].tagName || '').toLowerCase() === 'input' &&
+            (list[i].type === 'checkbox' || list[i].type === 'radio')) {
+          twin = list[i];
+          break;
+        }
+      }
+    } catch (e2) { return ''; }
+    if (!twin) { return ''; }
+    try {
+      if (twin.checked) { return 'already'; }
+    } catch (e3) { return ''; }
+    try { twin.click(); } catch (e4) { /* setter fallback below */ }
+    var on = false;
+    try { on = !!twin.checked; } catch (e5) {}
+    if (!on) {
+      try {
+        var proto = window.HTMLInputElement &&
+          HTMLInputElement.prototype;
+        var desc = proto &&
+          Object.getOwnPropertyDescriptor(proto, 'checked');
+        if (desc && typeof desc.set === 'function') {
+          desc.set.call(twin, true);
+        } else {
+          twin.checked = true;
+        }
+      } catch (e6) {
+        try { twin.checked = true; } catch (e7) { return ''; }
+      }
+      fireDomEvent(twin, 'input');
+      fireDomEvent(twin, 'change');
+      try {
+        if (window.InheritedPropertiesTemplates &&
+            typeof window.InheritedPropertiesTemplates
+              .updateInheritedPropertiesTemplates === 'function') {
+          window.InheritedPropertiesTemplates
+            .updateInheritedPropertiesTemplates();
+        }
+      } catch (e8) { /* nice-to-have */ }
+      try { on = !!twin.checked; } catch (e9) {}
+    }
+    return on ? 'flipped' : '';
+  }
+
   function applyOneField(row, done) {
     var item = row.item;
     var fieldId = item.field_id;
@@ -2496,7 +2691,12 @@
              message: 'поле-файл: загрузка из плана не поддерживается' });
       return;
     }
-    if (isRichTextId(fieldId)) {
+    if (isRichTextId(fieldId) ||
+        fieldId === 'PROP[468]' || fieldId === 'PROP[506]') {
+      // Canonical PROP ids the agent sometimes emits (the bridge
+      // validator tolerates them): the two editor-backed props join the
+      // rich-text path so they reach the editor + shared textarea
+      // fallback; every other canonical id keeps today's behavior.
       applyRichText(fieldId, item.value, done);
       return;
     }
@@ -2528,7 +2728,22 @@
              message: 'поле-файл: загрузка из плана не поддерживается' });
       return;
     }
-    done(applyTextControl(el, item.value));
+    // SEO templates: inheritance ON (twin unchecked) drops the
+    // per-element value on save — ensure the [INHERITED] twin is
+    // checked (override) before writing the text.
+    var twinNote = '';
+    if (SEO_TEMPLATE_RE.test(String(fieldId))) {
+      try {
+        if (ensureSeoTwinChecked(fieldId) === 'flipped') {
+          twinNote = ' (наследование выкл. ✓)';
+        }
+      } catch (e) { /* best-effort: never blocks the write */ }
+    }
+    var textRes = applyTextControl(el, item.value);
+    if (twinNote && textRes && textRes.status === 'ok') {
+      textRes.message += twinNote;
+    }
+    done(textRes);
   }
 
   function markLiveField(fieldId, status) {
@@ -6729,7 +6944,10 @@
   // DETAIL_TEXT textarea (native setter + input/change, bubbles) and
   // verify by reading it back editor-aware. Only BOTH paths failing
   // reports fail/manual. The DETAIL_TEXT_TYPE radio is never touched
-  // (content type stays whatever the card has).
+  // (content type stays whatever the card has). v1.3.36: the direct
+  // write + verify live in the shared richTextareaFallback core above
+  // (bridge and mod-master paths funnel through it); behavior and
+  // messages here are unchanged.
   function modmApplyDescTextarea(html, done) {
     var ta = null;
     try { ta = modmDetailTextarea(); } catch (e) {}
@@ -6738,30 +6956,10 @@
              message: 'поле DETAIL_TEXT не найдено в форме — заполните вручную' });
       return;
     }
-    var res = null;
-    try { res = applyTextControl(ta, html); }
-    catch (e) {
-      res = { status: 'fail', message: 'запись не удалась (' + e + ')' };
-    }
-    if (!res || res.status !== 'ok') {
-      done({ status: 'needs_manual',
-             message: 'поле не приняло значение — заполните вручную' });
-      return;
-    }
-    // Editor-aware verify: in visual mode the live content may sit in the
-    // BXHtmlEditor instance, in source mode in the textarea itself.
-    var back = '';
-    try { back = snapshotTextareaValue(ta, 'DETAIL_TEXT') || ''; }
-    catch (e2) {}
-    var chunk = '';
-    try { chunk = stripTags(html).slice(0, 60); } catch (e3) {}
-    if (back && chunk && stripTags(back).indexOf(chunk.slice(0, 40)) !== -1) {
-      done({ status: 'ok',
-             message: 'применено ✓ (напрямую в поле, проверено чтением)' });
-      return;
-    }
-    done({ status: 'needs_manual',
-           message: 'записано в поле, но чтение не подтвердило — проверьте вручную' });
+    // Write + editor-aware verify live in the shared richTextareaFallback
+    // core (same messages); only the not-found case above keeps the
+    // mod-master wording.
+    richTextareaFallback('DETAIL_TEXT', html, done);
   }
 
   function modmApplyDesc(row, done) {
