@@ -170,7 +170,15 @@ Method:
   metadata (URLs are fine — they are metadata, not text); exemplar
   wording that mentions the brand is style-reference only and must NOT
   be mirrored; do not invent brand/manufacturer mentions from page
-  titles. The
+  titles. FORBIDDEN — other-execution availability mentions («также входит
+  в серию», «также доступно в левом/правом исполнении», «выпускается
+  также в … исполнении», «зеркальное отражение»-availability notes about
+  the OTHER execution): the composed text states only THIS product's own
+  execution as a fact (e.g. «правое исполнение» / «левое исполнение» as
+  a fact about this product); NEVER mention that the OTHER execution
+  (правое/левое) also exists in the series. The owner's exemplar
+  marked-notes about R/L mirroring are panel TEMPLATE notes handled
+  separately — the composed prose must not carry them. The
   exemplar's block set is exhaustive: do not add extra
   sentences/blocks beyond it. If a page lacks
   a value: consult the manufacturer catalog PDF whose path the task
@@ -209,7 +217,12 @@ Method:
   brand/manufacturer mentions («Русский Инструмент», «РИ» or any other);
   NO card-referential phrasing; NO size-range announcements (sizes live
   only in the table); NO material claims (no «сталь»/«стальной» or any
-  material statement); NO «купить в Москве» and NO phone numbers (that
+  material statement); FORBIDDEN — other-execution availability mentions
+  («также входит в серию», «также доступно в левом/правом исполнении»,
+  «выпускается также в … исполнении», «зеркальное отражение»-availability
+  notes about the OTHER execution): state only THIS product's own execution
+  as a fact, NEVER that the OTHER execution (правое/левое) also exists in
+  the series; NO «купить в Москве» and NO phone numbers (that
   trailer is META only). The size is written as the FIRST series row's
   «WхL» (first table row: designation last token / Ød / L — e.g.
   «10х125 мм»). Plain Russian retail style.
