@@ -110,9 +110,33 @@ Method:
   this opening tag:
   <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
   with a <th> header row (one <th> per column above) and one data row
-  per link (designation in <b> in the first cell). Mirror the exemplar
-  /tmp/calipso-diag/parent_exemplar.html when present (intro block
-  order, retail style, table tag); otherwise this spec. Hard bans for
+  per link (designation in <b> in the first cell). An EXEMPLAR parent
+  description is attached — mirror its block order and styles EXACTLY.
+  DETAIL_TEXT BLOCK CHECKLIST (MUST — this spec is authoritative even
+  when the exemplar file is missing). The DETAIL_TEXT value is INVALID
+  unless it contains EXACTLY these blocks in this order:
+  (1) 2-4 intro <p style="text-align: justify;">…</p> (tool class +
+  purpose; fold plate-exclusion/left-execution notes here);
+  (2) <h2 style="text-align: justify;">Преимущества</h2> +
+  <ul style="text-align: justify;">…</ul> with 5-6 <li> items;
+  (3) <h2 style="text-align: justify;">Сферы применения</h2> +
+  <ul style="text-align: justify;">…</ul> with 5-6 <li> items;
+  (4) <h2 style="text-align: justify;">Размеры</h2>;
+  (5) ALWAYS the EMPTY placeholder paragraph
+  <p style="text-align: center;"></p> immediately BEFORE the horizontal
+  size table — it stays EMPTY (no text, no <br>, nothing inside; the
+  owner pastes the product drawing/scheme image there);
+  (6) the horizontal size table. <h2
+  style="text-align: justify;">Расшифровка обозначения</h2> +
+  <p style="text-align: justify;">…</p> goes between (1) and (2) when
+  the EXEMPLAR has it, otherwise OMIT it (never an empty heading).
+  Missing any numbered block = the whole DETAIL_TEXT value is rejected
+  by validation — write ALL of them. Content for blocks (2)-(3) comes
+  from the pages/digests (advantages: coating, clamp type,
+  steel-grade handling, precision; applications: внутреннее
+  растачивание, уступы, ЧПУ etc.) — source-backed only, never invented;
+  mirror the exemplar's retail style (paraphrase, no verbatim
+  marketing). Every <h2> carries style="text-align: justify;". Hard bans for
   the composed DETAIL_TEXT intro (they apply to every composed text
   block alike): FORBIDDEN — any card-referential/meta phrasing
   («настоящая карточка», «данная карточка», «эта карточка»,

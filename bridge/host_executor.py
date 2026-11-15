@@ -180,6 +180,16 @@ MAX_OWNER_URL_LEN = int(os.environ.get("PIPELINE_MAX_OWNER_URL_LEN", "500"))
 CATALOG_DIR = os.environ.get("PIPELINE_CATALOG_DIR",
                              os.path.join(REPO_ROOT, "materials",
                                           "catalogs"))
+# Durable parent-description exemplar (committed knowledge, mirrored into
+# the container via the ./knowledge bind-mount): the COMPLETE DETAIL_TEXT
+# of the richest real parent, one .html per category slug
+# (knowledge/compose_exemplars/<slug>.html). Compose_parent cards get the
+# slug-matching file attached as a separate --file (style/structure
+# reference only, never a fact source); no slug match falls back to the
+# newest .html in the dir; absent dir means no attach (no crash).
+COMPOSE_EXEMPLAR_DIR = os.environ.get("PIPELINE_COMPOSE_EXEMPLAR_DIR",
+                                      os.path.join(REPO_ROOT, "knowledge",
+                                                   "compose_exemplars"))
 # Server-side series fill (modifications by analogy): the parent card
 # carries the size table in DETAIL_TEXT plus the child ID list in
 # PROP[256]; the first filled child is stored as the reference sample,
@@ -580,6 +590,36 @@ def catalog_pdf_path(catalog_dir=None):
     return os.path.join(target, pdfs[-1])
 
 
+def compose_exemplar_path(category=None, exemplar_dir=None):
+    """Durable parent-description exemplar for compose cards (host path).
+
+    Slug match first (<category>.html in the exemplar dir), else the
+    newest .html in the dir; absent dir or no .html files means None —
+    the caller simply omits the attach. Never raises.
+    """
+    target = exemplar_dir or COMPOSE_EXEMPLAR_DIR
+    if not os.path.isabs(target):
+        target = os.path.join(REPO_ROOT, target)
+    try:
+        names = sorted(os.listdir(target))
+    except OSError:
+        return None
+    htmls = [name for name in names
+             if name.lower().endswith(".html")
+             and os.path.isfile(os.path.join(target, name))]
+    if not htmls:
+        return None
+    if category:
+        wanted = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                        str(category)).strip("_") + ".html"
+        for name in htmls:
+            if name == wanted:
+                return os.path.join(target, name)
+    htmls.sort(key=lambda name: os.path.getmtime(os.path.join(target,
+                                                              name)))
+    return os.path.join(target, htmls[-1])
+
+
 def parent_composer_instruction(catalog_pdf=None):
     """English PARENT-COMPOSER block for the draft agent (compose cards)."""
     lines = [
@@ -609,9 +649,14 @@ def parent_composer_instruction(catalog_pdf=None):
         '<table border="1" cellpadding="1" cellspacing="1" '
         'style="width: 100%;"> with a <th> header row (one <th> per '
         "column above) and one data row per link (designation in <b> in "
-        "the first cell). Mirror the exemplar "
-        "/tmp/calipso-diag/parent_exemplar.html when present (intro "
-        "block order, retail style, table tag); otherwise this spec.",
+        "the first cell). An EXEMPLAR parent description is attached — "
+        "mirror its block order and styles EXACTLY (intro paragraph(s), "
+        "note paragraph when the exemplar has one, "
+        "<h2>Расшифровка обозначения</h2> only when the exemplar has "
+        "it, <h2>Преимущества</h2>, <h2>Сферы применения</h2> with a "
+        "5-6 item list, <h2>Размеры</h2>, empty centered placeholder "
+        "paragraph, then the size table); every <h2> carries "
+        'style="text-align: justify;".',
         "Missing value on a page: use the manufacturer catalog PDF path "
         "below (search by the designation code) when present; still "
         "missing → GOST/ISO per the category → web search; still missing "
@@ -1105,8 +1150,11 @@ def _batch_card_entry(item, profile, category):
     batch-level parent_composer_instruction carries the method block)
     plus `attached_files` ({manifest, pages:[{url, digest_file,
     image_files}]}) when the host-side fetch stage produced files for
-    it (absent otherwise — the entry shape stays byte-identical then).
-    The full page HTMLs are NOT listed here (kept on disk for
+    it (absent otherwise — the entry shape stays byte-identical then)
+    plus `exemplar_file` (the durable parent-description exemplar for
+    the resolved category, attached as a separate --file — never added
+    to the manifest pages list; absent when the exemplar dir holds no
+    match). The full page HTMLs are NOT listed here (kept on disk for
     diagnosis only, never attached — see compose_attachment_files).
     """
     payload = item.get("payload", {}) if isinstance(item, dict) else {}
@@ -1122,6 +1170,9 @@ def _batch_card_entry(item, profile, category):
         entry["owner_reference"] = owner_reference_line(owner_urls)
     if is_compose_parent(payload):
         entry["compose_parent"] = True
+        exemplar = compose_exemplar_path(category or CATEGORY)
+        if exemplar:
+            entry["exemplar_file"] = exemplar
     attached = item.get("compose_attachments") \
         if isinstance(item, dict) else None
     if isinstance(attached, dict):
@@ -1540,13 +1591,15 @@ def compose_attachment_files(doc):
     """Existing --file paths from a batch doc's attached_files blocks.
 
     Collects the manifest + page DIGESTS (.txt) + images of every
-    compose entry, in order; the full page HTMLs are NEVER attached
-    (kept on disk for diagnosis — attaching six full ~643KB pages blew
-    the model's 983616-char input limit). Input-budget note: 6 x 20KB
-    digests + batch ~= 140KB chars — far below that limit; catalog
-    images ride as vision tokens separately, not prompt chars. Missing
-    files (failed saves, cleaned dirs) are skipped so a partial fetch
-    never breaks the agent invocation.
+    compose entry in order, plus each compose entry's `exemplar_file`
+    (the durable parent-description exemplar — a separate --file, never
+    part of the manifest pages list); the full page HTMLs are NEVER
+    attached (kept on disk for diagnosis — attaching six full ~643KB
+    pages blew the model's 983616-char input limit). Input-budget note:
+    6 x 20KB digests + batch ~= 140KB chars — far below that limit;
+    catalog images ride as vision tokens separately, not prompt chars.
+    Missing files (failed saves, cleaned dirs) are skipped so a partial
+    fetch never breaks the agent invocation.
     """
     files = []
     batch = doc.get("batch", []) if isinstance(doc, dict) else []
@@ -1555,7 +1608,7 @@ def compose_attachment_files(doc):
             continue
         attached = entry.get("attached_files")
         if not isinstance(attached, dict):
-            continue
+            attached = {}
         candidates = []
         if attached.get("manifest"):
             candidates.append(attached["manifest"])
@@ -1566,6 +1619,8 @@ def compose_attachment_files(doc):
                 candidates.append(page["digest_file"])
             for image in page.get("image_files", []) or []:
                 candidates.append(image)
+        if entry.get("exemplar_file"):
+            candidates.append(entry["exemplar_file"])
         for path in candidates:
             if isinstance(path, str) and path \
                     and path not in files and os.path.isfile(path):

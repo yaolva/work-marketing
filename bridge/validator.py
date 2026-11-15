@@ -60,6 +60,17 @@ Rules (MAP.md Stage 4):
      missing_source reason (rule 1). Every other rule — select
      options, unknown field, features guards, META guards, keywords
      guards — applies to stamped items unchanged.
+    14. Compose-parent cards (the SNAPSHOT carries owner_compose_parent
+      truthy): the <h2> headings for advantages and applications are
+      REQUIRED in a non-empty DETAIL_TEXT value - a value missing any
+      of them is a soft flag with reason "compose_missing_sections"
+      and a Russian note listing the missing sections (value kept,
+      never stripped or dropped). The designation-key heading is
+      exemplar-conditional (the validator never sees the exemplar),
+      so its absence never fires. Non-compose DETAIL_TEXT is untouched
+      by this rule. Companion: rule 10 (no advantages block - the
+      plain-card template) never fires for compose snapshots, where
+      the composer prompt REQUIRES that heading.
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -234,6 +245,14 @@ DETAIL_TEXT_LIST_CASE_REVIEW_NOTE = ("Пункты «Сферы применен
 # when filled, expanded (existing phrases kept + new ones added). Two
 # soft flags only — kept in the output for human review, never stripped.
 KEYWORDS_PROP_KEY = "PROP[506]"
+# Compose-parent guard (rule 14): the parent-composer prompt requires
+# fixed DETAIL_TEXT blocks. Fires only when the SNAPSHOT carries
+# owner_compose_parent truthy (the payload IS the snapshot on this
+# path) and the item is a non-empty DETAIL_TEXT value. Soft flag only:
+# kept in the output for human review, never stripped or dropped.
+COMPOSE_SECTIONS_REVIEW_REASON = "compose_missing_sections"
+COMPOSE_SECTIONS_REVIEW_NOTE = ("в описании не хватает разделов: %s — "
+                                "проверьте вручную")
 KEYWORDS_MIN_PHRASES = 5
 KEYWORDS_TOO_FEW_REVIEW_REASON = "keywords_too_few"
 KEYWORDS_TOO_FEW_REVIEW_NOTE = ("Ключевиков мало — "
@@ -460,6 +479,42 @@ def _spheres_list_has_lowercase(value):
                 if _li_first_alpha_is_lowercase(item.group(1)):
                     return True
     return False
+
+
+def is_compose_snapshot(snapshot):
+    """True when the snapshot payload flags a compose_parent card.
+
+    The payload IS the snapshot on the validation path (process_batch
+    passes item["payload"]), so the owner_compose_parent toggle rides
+    along directly. Truthy check on purpose: the toggle is owner-set.
+    """
+    return (isinstance(snapshot, dict)
+            and bool(snapshot.get("owner_compose_parent")))
+
+
+def _compose_missing_sections(value):
+    """Required compose <h2> headings absent from a DETAIL_TEXT value.
+
+    Returns the missing display names in checklist order
+    (["Преимущества", "Сферы применения"]). "Расшифровка обозначения" is
+    exemplar-conditional (the validator never sees the exemplar),
+    so its absence never fires. Heading match is case-insensitive
+    on the tag-free heading text.
+    """
+    required = (("\u043f\u0440\u0435\u0438\u043c\u0443\u0449"
+                "\u0435\u0441\u0442\u0432", "Преимущества"),
+                ("\u0441\u0444\u0435\u0440\u044b "
+                 "\u043f\u0440\u0438\u043c\u0435\u043d\u0435\u043d"
+                 "\u0438\u044f", "Сферы применения"))
+    present = set()
+    for match in _H2_RE.finditer(str(value)):
+        heading = _NBSP_RE.sub(" ",
+                               _strip_tags(match.group(1))).casefold()
+        for needle, _name in required:
+            if needle in heading:
+                present.add(needle)
+    return [name for needle, name in required
+            if needle not in present]
 
 
 def _flag_soft(item, reasons, reason, note):
@@ -740,7 +795,12 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
         # is_detail_text, so these guards cannot fire on them.
         # Genuinely absent values never reach this point (dropped above).
         if isinstance(value, str) and is_detail_text(field_id, label):
-            if _detail_text_has_advantages(value):
+            is_compose = is_compose_snapshot(snapshot)
+            # Rule 10 is the plain-card template: a compose snapshot
+            # REQUIRES the advantages heading (rule 14 below), so
+            # rule 10 never fires for it.
+            if (not is_compose
+                    and _detail_text_has_advantages(value)):
                 _flag_soft(item, reasons,
                            DETAIL_TEXT_ADVANTAGES_REVIEW_REASON,
                            DETAIL_TEXT_ADVANTAGES_REVIEW_NOTE)
@@ -748,6 +808,16 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
                 _flag_soft(item, reasons,
                            DETAIL_TEXT_LIST_CASE_REVIEW_REASON,
                            DETAIL_TEXT_LIST_CASE_REVIEW_NOTE)
+            # Rule 14 (soft flag, never a strip/drop): fixed compose
+            # blocks. Genuinely absent values never reach this point
+            # (dropped above); non-compose snapshots never match.
+            if is_compose:
+                missing = _compose_missing_sections(value)
+                if missing:
+                    _flag_soft(item, reasons,
+                               COMPOSE_SECTIONS_REVIEW_REASON,
+                               COMPOSE_SECTIONS_REVIEW_NOTE
+                               % ", ".join(missing))
 
         # Rule 12 (soft flags, never a strip/drop): PROP[506]
         # search-keywords guards. Quality floor only — no upper bar
