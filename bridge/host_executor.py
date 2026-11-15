@@ -29,13 +29,17 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 try:
@@ -84,6 +88,15 @@ PROFILE_PATH = os.environ.get(
     "PIPELINE_PROFILE",
     os.path.join(REPO_ROOT, "knowledge", "categories", "drills.json"))
 CATEGORY = os.environ.get("PIPELINE_CATEGORY", "drills")
+# Compose prompt fingerprint: sha256 of the filldraft agent prompt file.
+# The compose re-send cache (revalidate_compose_from_cache) serves the
+# stored agent output ONLY when the stored fingerprint equals the
+# current one — a prompt change invalidates every stored compose result
+# (the owner re-sends and gets a fresh compose under the new rules).
+# Path mirrors the other host-side repo-root resolutions above.
+COMPOSE_PROMPT_PATH = os.environ.get(
+    "PIPELINE_COMPOSE_PROMPT",
+    os.path.join(REPO_ROOT, ".opencode", "agents", "filldraft.md"))
 # Stage 6 multi-category roll-out: per-snapshot category resolution.
 # REGISTRY_PATH maps slugs to breadcrumb keywords + section ids;
 # CATEGORIES_DIR holds one committed profile per slug (registry.json
@@ -98,6 +111,37 @@ CATEGORIES_DIR = os.environ.get(
 
 BATCH_SIZE = int(os.environ.get("PIPELINE_BATCH_SIZE", "3"))
 OPENCODE_TIMEOUT_S = float(os.environ.get("PIPELINE_OPENCODE_TIMEOUT", "600"))
+# Compose cards get a larger agent timeout: the attached page HTMLs and
+# catalog screenshots make these invocations much heavier than normal
+# single-card drafts (env-overridable, never hardcoded inline).
+OPENCODE_COMPOSE_TIMEOUT_S = float(
+    os.environ.get("PIPELINE_AGENT_TIMEOUT_COMPOSE", "1200"))
+# Host-side compose fetch+download stage (compose_parent cards only):
+# owner pages are fetched here (host, stdlib urllib) and attached to
+# the agent invocation as files, so the agent reads them directly.
+COMPOSE_FETCH_UA = os.environ.get(
+    "PIPELINE_COMPOSE_UA",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+COMPOSE_FETCH_TIMEOUT_S = float(
+    os.environ.get("PIPELINE_COMPOSE_FETCH_TIMEOUT", "30"))
+COMPOSE_WORK_PARENT = os.environ.get("PIPELINE_COMPOSE_WORK_DIR",
+                                     tempfile.gettempdir())
+# CMS content-image markers: img/data-src/src URLs containing one of
+# these substrings are the proven catalog-screenshot pattern (e.g.
+# /upload/medialibrary/*.png on manufacturer pages).
+CONTENT_IMAGE_MARKERS = ["/upload/medialibrary/"]
+COMPOSE_MAX_IMAGES_PER_PAGE = int(
+    os.environ.get("PIPELINE_COMPOSE_IMAGES_PER_PAGE", "3"))
+COMPOSE_MAX_IMAGE_BYTES = int(
+    os.environ.get("PIPELINE_COMPOSE_MAX_IMAGE_BYTES",
+                   str(8 * 1024 * 1024)))
+COMPOSE_MAX_PAGE_BYTES = int(
+    os.environ.get("PIPELINE_COMPOSE_MAX_PAGE_BYTES",
+                   str(5 * 1024 * 1024)))
+COMPOSE_MAX_TOTAL_BYTES = int(
+    os.environ.get("PIPELINE_COMPOSE_MAX_TOTAL_BYTES",
+                   str(25 * 1024 * 1024)))
 FILLDRAFT_AGENT = os.environ.get("PIPELINE_AGENT", "filldraft")
 MODEL = os.environ.get("PIPELINE_MODEL", "")
 MAX_ATTEMPTS = 2  # first try + exactly one retry
@@ -478,8 +522,19 @@ def parent_composer_instruction(catalog_pdf=None):
         "PARENT-COMPOSER MODE: this card is a PARENT to compose, not a "
         "modification. Its owner_source_urls (N links) are its planned "
         "future modifications — EACH link is ONE future modification and "
-        "becomes ONE row of the size table. Fetch EVERY link first "
-        "(inline webfetch).",
+        "becomes ONE row of the size table. Attached files: the manifest "
+        "+ page HTMLs + catalog-screenshot images are ATTACHED to this "
+        "invocation (--file flags; the manifest maps each page url to "
+        "its files) — READ the attached files directly (no webfetch "
+        "needed for these pages); extract each page's designation and "
+        "ALL 9 table columns: the page TEXT carries "
+        "Обозначение/Ød/L/insert, the page IMAGE (catalog screenshot) "
+        "carries H, l, S, ØD min, α — read the image rows carefully; "
+        "cross-check designation/Ød/L between text and image; if an "
+        "image is missing/unreadable for a page → those columns "
+        "needs_manual_review (honest), never invent. Pages with fetch "
+        "errors in the manifest and no attached files may still be "
+        "fetched inline.",
         "From each page extract the designation code and the size specs "
         "for the table columns, EXACT column names: Обозначение по "
         "каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°, "
@@ -515,6 +570,178 @@ def parent_composer_instruction(catalog_pdf=None):
                      "this path as provenance-only and never guess values "
                      "from it; leave the cell EMPTY when unfetchable.")
     return " ".join(lines)
+
+
+def fetch_url_bytes(url, max_bytes):
+    """GET one URL with the browser User-Agent (host-side, stdlib only).
+
+    Returns (data_bytes_or_None, content_type_or_empty, error_or_None).
+    Never raises; oversize bodies (> max_bytes) are reported as errors.
+    """
+    request = urllib.request.Request(url,
+                                     headers={"User-Agent":
+                                              COMPOSE_FETCH_UA})
+    try:
+        with urllib.request.urlopen(request,
+                                    timeout=COMPOSE_FETCH_TIMEOUT_S) as resp:
+            content_type = resp.headers.get("Content-Type", "") or ""
+            data = resp.read(max_bytes + 1)
+    except Exception as exc:
+        return None, "", "%s: %s" % (type(exc).__name__, exc)
+    if len(data) > max_bytes:
+        return None, content_type, "body exceeds %d bytes" % max_bytes
+    if not data:
+        return None, content_type, "empty body"
+    return data, content_type, None
+
+
+def extract_content_image_urls(html, base_url):
+    """Absolute image URLs from page HTML: primary pattern, else fallback.
+
+    Primary: img/data-src URLs containing a CONTENT_IMAGE_MARKERS
+    substring (the proven CMS catalog-screenshot pattern). Fallback
+    (documented heuristic): every other <img> URL except ones matching
+    _GENERIC_IMAGE_EXCLUDE_RE (logos/icons/svg site chrome).
+    """
+    tags = re.findall(r"<img\b[^>]*>", html or "", flags=re.IGNORECASE)
+    raw_urls = []
+    for tag in tags:
+        for attr in ("data-original", "data-src", "src"):
+            match = re.search(attr + r"""\s*=\s*["']([^"']+)["']""",
+                              tag, flags=re.IGNORECASE)
+            if match:
+                token = match.group(1).strip()
+                if token:
+                    raw_urls.append(token)
+                break  # one URL per tag (lazy-load attr wins over src)
+    absolute = []
+    for raw in raw_urls:
+        if raw.startswith("data:"):
+            continue
+        full = urllib.parse.urljoin(base_url, raw)
+        if full not in absolute:
+            absolute.append(full)
+    primary = [url for url in absolute
+               if any(marker in url for marker in CONTENT_IMAGE_MARKERS)]
+    if primary:
+        return primary
+    return [url for url in absolute
+            if not _GENERIC_IMAGE_EXCLUDE_RE.search(url)]
+
+
+def image_extension(content_type, url):
+    """File extension for a downloaded image (Content-Type wins)."""
+    ctype = (content_type or "").lower()
+    if "png" in ctype:
+        return ".png"
+    if "webp" in ctype:
+        return ".webp"
+    if "gif" in ctype:
+        return ".gif"
+    if "jpeg" in ctype or "jpg" in ctype:
+        return ".jpg"
+    path = urllib.parse.urlparse(url).path.lower()
+    if path.endswith(".jpeg"):
+        return ".jpg"
+    for ext in (".png", ".jpg", ".gif", ".webp"):
+        if path.endswith(ext):
+            return ext
+    return ".png"
+
+
+def compose_work_dir(request_id, work_parent=None):
+    """Work dir for one compose request: <parent>/compose-<safe_id>."""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                  str(request_id or "")).strip("_") or "unknown"
+    return os.path.join(work_parent or COMPOSE_WORK_PARENT,
+                        "compose-" + safe)
+
+
+def fetch_compose_attachments(urls, request_id, work_parent=None):
+    """Fetch owner pages + content images for one compose card.
+
+    Saves page_<n>.html and img_<n>_<k>.<ext> into the request work dir
+    plus manifest.json ({request_id, pages: [{idx, url, html_file,
+    image_files[], fetch_errors[]}]}). Never raises: every page/image
+    failure is recorded in the manifest and the run continues. Returns
+    the manifest dict with "manifest" (path, None when unwritable) and
+    "work_dir" attached.
+    """
+    manifest = {"request_id": request_id, "pages": []}
+    try:
+        work_dir = compose_work_dir(request_id, work_parent)
+        os.makedirs(work_dir, exist_ok=True)
+    except OSError as exc:
+        manifest["manifest"] = None
+        manifest["work_dir"] = None
+        manifest["pages"] = [{"idx": -1, "url": url, "html_file": None,
+                              "image_files": [],
+                              "fetch_errors": ["work dir failed: %s" % exc]}
+                             for url in urls]
+        return manifest
+    total_bytes = 0
+    for idx, url in enumerate(urls):
+        page = {"idx": idx, "url": url, "html_file": None,
+                "image_files": [], "fetch_errors": []}
+        data, _ctype, error = fetch_url_bytes(url, COMPOSE_MAX_PAGE_BYTES)
+        if error or not data:
+            page["fetch_errors"].append(error or "empty page")
+            manifest["pages"].append(page)
+            continue
+        html_path = os.path.join(work_dir, "page_%d.html" % idx)
+        try:
+            with open(html_path, "wb") as f:
+                f.write(data)
+            page["html_file"] = html_path
+        except OSError as exc:
+            page["fetch_errors"].append("html save failed: %s" % exc)
+            manifest["pages"].append(page)
+            continue
+        html_text = data.decode("utf-8", errors="replace")
+        image_urls = extract_content_image_urls(html_text, url)
+        image_urls = image_urls[:COMPOSE_MAX_IMAGES_PER_PAGE]
+        for pos, image_url in enumerate(image_urls):
+            if total_bytes >= COMPOSE_MAX_TOTAL_BYTES:
+                page["fetch_errors"].append(
+                    "total size cap reached, %d image(s) skipped"
+                    % (len(image_urls) - pos))
+                break
+            image_data, image_ctype, image_error = fetch_url_bytes(
+                image_url, COMPOSE_MAX_IMAGE_BYTES)
+            if image_error or not image_data:
+                page["fetch_errors"].append(
+                    "image failed %s: %s" % (image_url,
+                                             image_error or "empty"))
+                continue
+            if total_bytes + len(image_data) > COMPOSE_MAX_TOTAL_BYTES:
+                page["fetch_errors"].append(
+                    "image skipped (total size cap): %s" % image_url)
+                continue
+            image_path = os.path.join(
+                work_dir, "img_%d_%d%s" % (idx, pos, image_extension(
+                    image_ctype, image_url)))
+            try:
+                with open(image_path, "wb") as f:
+                    f.write(image_data)
+            except OSError as exc:
+                page["fetch_errors"].append("image save failed: %s" % exc)
+                continue
+            page["image_files"].append(image_path)
+            total_bytes += len(image_data)
+        manifest["pages"].append(page)
+    manifest_path = os.path.join(work_dir, "manifest.json")
+    try:
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump({"request_id": request_id,
+                       "pages": manifest["pages"]},
+                      f, ensure_ascii=False, indent=2)
+        manifest["manifest"] = manifest_path
+    except OSError as exc:
+        manifest["manifest"] = None
+        print("executor: WARNING compose manifest unwritable: %s" % exc,
+              flush=True)
+    manifest["work_dir"] = work_dir
+    return manifest
 
 
 def identity_of(snapshot):
@@ -615,6 +842,10 @@ _PAREN_SUFFIX_RE = re.compile(r"\s*\([^()]*\)\s*$")
 # without nested parens. Calls WITH nested parens (registerItem({...}))
 # are handled by the ']);' cut in norm_label below.
 _ADMIN_MENU_CALL_RE = re.compile(r"BX\.adminMenu\.\w+\s*\([^()]*\)\s*;?")
+# Generic content-image fallback heuristic: an <img> URL that does NOT
+# match this pattern is treated as page content (not site chrome).
+_GENERIC_IMAGE_EXCLUDE_RE = re.compile(
+    r"(?i)(logo|icon|sprite|\.svg(\?|$)|pixel|loader|banner|avatar)")
 
 
 def snapshot_code(field_id):
@@ -724,7 +955,10 @@ def _batch_card_entry(item, profile, category):
     identically; a non-empty list adds `owner_source_urls` plus the
     English `owner_reference` prompt line for the draft agent. A card
     flagged owner_compose_parent gains `"compose_parent": true` (the
-    batch-level parent_composer_instruction carries the method block).
+    batch-level parent_composer_instruction carries the method block)
+    plus `attached_files` ({manifest, pages:[{url, html_file,
+    image_files}]}) when the host-side fetch stage produced files for
+    it (absent otherwise — the entry shape stays byte-identical then).
     """
     payload = item.get("payload", {}) if isinstance(item, dict) else {}
     entry = {
@@ -739,6 +973,21 @@ def _batch_card_entry(item, profile, category):
         entry["owner_reference"] = owner_reference_line(owner_urls)
     if is_compose_parent(payload):
         entry["compose_parent"] = True
+    attached = item.get("compose_attachments") \
+        if isinstance(item, dict) else None
+    if isinstance(attached, dict):
+        files = {"manifest": attached.get("manifest"), "pages": []}
+        for page in attached.get("pages", []) or []:
+            if isinstance(page, dict):
+                files["pages"].append({
+                    "url": page.get("url"),
+                    "html_file": page.get("html_file"),
+                    "image_files": list(page.get("image_files", []) or []),
+                })
+        if files["manifest"] or any(
+                page["html_file"] or page["image_files"]
+                for page in files["pages"]):
+            entry["attached_files"] = files
     series = item.get("series") if isinstance(item, dict) else None
     if isinstance(series, dict) and series:
         entry["series"] = series
@@ -1138,28 +1387,93 @@ def _has_proposal_value(value):
     return True
 
 
+def compose_attachment_files(doc):
+    """Existing --file paths from a batch doc's attached_files blocks.
+
+    Collects the manifest + page HTMLs + images of every compose entry,
+    in order; missing files (failed saves, cleaned dirs) are skipped so
+    a partial fetch never breaks the agent invocation.
+    """
+    files = []
+    batch = doc.get("batch", []) if isinstance(doc, dict) else []
+    for entry in batch:
+        if not isinstance(entry, dict):
+            continue
+        attached = entry.get("attached_files")
+        if not isinstance(attached, dict):
+            continue
+        candidates = []
+        if attached.get("manifest"):
+            candidates.append(attached["manifest"])
+        for page in attached.get("pages", []) or []:
+            if not isinstance(page, dict):
+                continue
+            if page.get("html_file"):
+                candidates.append(page["html_file"])
+            for image in page.get("image_files", []) or []:
+                candidates.append(image)
+        for path in candidates:
+            if isinstance(path, str) and path \
+                    and path not in files and os.path.isfile(path):
+                files.append(path)
+    return files
+
+
+def batch_has_compose(doc):
+    """True when any batch entry is a compose_parent card."""
+    batch = doc.get("batch", []) if isinstance(doc, dict) else []
+    return any(isinstance(entry, dict) and entry.get("compose_parent")
+               for entry in batch)
+
+
 def default_runner(prompt_file):
     """Invoke `opencode run` on the batch file; return (ok, stdout, err).
 
     cwd is pinned to the repo root so the project-level agent
     (.opencode/agents/<FILLDRAFT_AGENT>.md) always resolves, no matter
-    where the executor process was launched from.
+    where the executor process was launched from. Compose batches ride
+    with their attached manifest/page/image files (--file flags read
+    back from the batch doc) and a larger timeout.
     """
+    try:
+        with open(prompt_file, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        doc = {}
+    timeout = (OPENCODE_COMPOSE_TIMEOUT_S if batch_has_compose(doc)
+               else OPENCODE_TIMEOUT_S)
     cmd = [OPENCODE_BIN, "run", "--agent", FILLDRAFT_AGENT]
     if MODEL:
         cmd += ["--model", MODEL]
+    for path in compose_attachment_files(doc):
+        cmd += ["--file", path]
     cmd += ["--file", prompt_file, BATCH_INSTRUCTION]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=OPENCODE_TIMEOUT_S, cwd=REPO_ROOT)
+                              timeout=timeout, cwd=REPO_ROOT)
     except subprocess.TimeoutExpired as exc:
-        return False, "", "timeout after %ss: %s" % (OPENCODE_TIMEOUT_S, exc)
+        return False, "", "timeout after %ss: %s" % (timeout, exc)
     except OSError as exc:
         return False, "", "cannot start opencode: %s" % exc
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "")[-2000:]
         return False, proc.stdout or "", "exit %s: %s" % (proc.returncode, tail)
     return True, proc.stdout or "", ""
+
+
+def compose_prompt_fingerprint(prompt_path=None):
+    """sha256 hex of the filldraft prompt file, or None when unreadable.
+
+    A prompt change invalidates the compose re-send cache: stored
+    results carry their prompt's fingerprint ("prompt_fingerprint") and
+    revalidate_compose_from_cache serves them only on an exact match.
+    """
+    target = prompt_path or COMPOSE_PROMPT_PATH
+    try:
+        with open(target, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
 
 
 def batch_temp_file():
@@ -1188,6 +1502,47 @@ def extract_result_object(text):
     return json.loads(text[start:end + 1])
 
 
+def prepare_compose_attachments(batch):
+    """Host-side fetch stage for compose_parent cards in one batch.
+
+    For every compose card with owner URLs: fetch the pages + content
+    images (fetch_compose_attachments) and stash the serializable
+    {manifest, pages, work_dir} block on the item for the batch entry;
+    returns {request_id: full manifest} for post-run cleanup. Never
+    raises — a stage failure degrades to "no attached files" (the
+    prompt keeps its inline-fetch fallback) and the run continues.
+    """
+    manifests = {}
+    for item in batch:
+        if not isinstance(item, dict):
+            continue
+        payload = item.get("payload", {})
+        if not isinstance(payload, dict) or not is_compose_parent(payload):
+            continue
+        urls = sanitize_owner_urls(payload.get("owner_source_urls"))
+        if not urls:
+            continue
+        try:
+            manifest = fetch_compose_attachments(
+                urls, item.get("request_id", ""))
+        except Exception as exc:
+            manifest = {"request_id": item.get("request_id", ""),
+                        "pages": [], "manifest": None, "work_dir": None,
+                        "fetch_errors": ["stage failed: %s" % exc]}
+        manifests[item["request_id"]] = manifest
+        item["compose_attachments"] = {
+            "manifest": manifest.get("manifest"),
+            "pages": [{"url": page.get("url"),
+                       "html_file": page.get("html_file"),
+                       "image_files": list(page.get("image_files", [])
+                                           or [])}
+                      for page in manifest.get("pages", []) or []
+                      if isinstance(page, dict)],
+            "work_dir": manifest.get("work_dir"),
+        }
+    return manifests
+
+
 def process_batch(batch, profile, runner=default_runner, category=None):
     """Run one batch; return per-request outcomes.
 
@@ -1205,6 +1560,7 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 for item in batch}
     if not batch:
         return outcomes
+    attachments = prepare_compose_attachments(batch)
     prompt_file = batch_temp_file()
     try:
         build_batch_file(batch, profile, prompt_file, category)
@@ -1279,6 +1635,10 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 },
                 "agent_items_raw": raw_items,
             }
+            if is_compose_parent(item.get("payload")
+                                 if isinstance(item, dict) else {}):
+                result["prompt_fingerprint"] = \
+                    compose_prompt_fingerprint()
             write_json_file(result_path(rid), result)
             outcomes[rid]["ok"] = True
             outcomes[rid]["result_file"] = os.path.basename(result_path(rid))
@@ -1287,6 +1647,18 @@ def process_batch(batch, profile, runner=default_runner, category=None):
             os.unlink(prompt_file)
         except OSError:
             pass
+        # Compose work dirs: removed on success, kept for diagnosis when
+        # the run failed (the manifest inside maps every page/image).
+        for rid, manifest in attachments.items():
+            work_dir = manifest.get("work_dir") \
+                if isinstance(manifest, dict) else None
+            if not work_dir:
+                continue
+            if outcomes.get(rid, {}).get("ok"):
+                shutil.rmtree(work_dir, ignore_errors=True)
+            else:
+                print("executor: compose files kept for diagnosis: %s"
+                      % work_dir, flush=True)
     return outcomes
 
 
@@ -1362,12 +1734,15 @@ def revalidate_compose_from_cache(item, profile, category):
 
     When the newest stored result for this card_id holds non-empty
     agent_items_raw AND its stored request's owner_source_urls equal the
-    new request's (compared as sorted canon lists), the agent is SKIPPED:
+    new request's (compared as sorted canon lists) AND its stored
+    prompt_fingerprint equals the CURRENT filldraft prompt fingerprint,
+    the agent is SKIPPED:
     the stored raw items are re-run through validate_fill_plan +
     attach_brand_ids (exactly the normal-path calls, under the current
     code and against the NEW snapshot) and the result file is rewritten
     under the new request_id. Anything else (not a compose card, no
-    stored result, links differ) returns False for the normal path.
+    stored result, links differ, fingerprint mismatch/missing) returns
+    False for the normal path (fresh compose under the new rules).
     """
     payload = item.get("payload", {}) if isinstance(item, dict) else {}
     if not is_compose_parent(payload):
@@ -1378,6 +1753,12 @@ def revalidate_compose_from_cache(item, profile, category):
     if found is None:
         return False
     _, cached_data = found
+    current_fingerprint = compose_prompt_fingerprint()
+    stored_fingerprint = cached_data.get("prompt_fingerprint") \
+        if isinstance(cached_data, dict) else None
+    if not current_fingerprint or not stored_fingerprint \
+            or stored_fingerprint != current_fingerprint:
+        return False
     old_urls = _cached_compose_urls(cached_data)
     if old_urls is None:
         return False
@@ -1414,6 +1795,7 @@ def revalidate_compose_from_cache(item, profile, category):
             "forced_review": report["forced_review"],
         },
         "agent_items_raw": raw_items,
+        "prompt_fingerprint": current_fingerprint,
     }
     write_json_file(result_path(rid), result)
     prior = read_status(rid)

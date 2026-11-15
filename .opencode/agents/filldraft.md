@@ -90,8 +90,18 @@ Method:
 - Parent composer mode: when a batch card carries "compose_parent": true
   with owner_source_urls (N links), it is a PARENT to compose, not a
   modification. EACH link is one planned future modification of this
-  parent and becomes ONE row of the size table. Fetch EVERY link first
-  (inline webfetch). From each page extract the designation code and the
+  parent and becomes ONE row of the size table. Attached files: the
+  page HTMLs and catalog-screenshot images are ATTACHED to this
+  invocation (the manifest maps each page url to its files) — READ the
+  attached files directly (no webfetch needed for these pages); extract
+  each page's designation and ALL 9 table columns: the page TEXT
+  carries Обозначение/Ød/L/insert, the page IMAGE (catalog screenshot)
+  carries H, l, S, ØD min, α — read the image rows carefully;
+  cross-check designation/Ød/L between text and image; if an image is
+  missing/unreadable for a page → those columns needs_manual_review
+  for the affected cells (honest), never invent. Only pages with fetch
+  errors in the manifest and no attached files may still be fetched
+  inline. From each page extract the designation code and the
   size specs for the table columns — EXACT column names: Обозначение по
   каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°,
   Применяемая пластина (СМП). Build ONE horizontal table with EXACTLY
@@ -100,7 +110,29 @@ Method:
   with a <th> header row (one <th> per column above) and one data row
   per link (designation in <b> in the first cell). Mirror the exemplar
   /tmp/calipso-diag/parent_exemplar.html when present (intro block
-  order, retail style, table tag); otherwise this spec. If a page lacks
+  order, retail style, table tag); otherwise this spec. Hard bans for
+  the composed DETAIL_TEXT intro (they apply to every composed text
+  block alike): FORBIDDEN — any card-referential/meta phrasing
+  («настоящая карточка», «данная карточка», «эта карточка»,
+  «в данном товаре», «смотрите в таблице/ниже», «объединяет
+  модификации» or any wording that describes the card/page itself or
+  its own structure — the description describes the PRODUCT family,
+  never the card/page and never its own structure). FORBIDDEN —
+  size-range announcements in the text («с диаметром … 16, 20, 25…»,
+  «длиной 180–300 мм» and the like) — numeric size data appears ONLY
+  inside the table; the intro describes the tool type and its purpose,
+  mirroring the exemplar blocks and their order, nothing more. FORBIDDEN —
+  brand/manufacturer mentions («Русский Инструмент», «РИ»,
+  «beltools» or any other manufacturer/store brand name): never write
+  the brand in ANY composed block (DETAIL_TEXT, PROP[468] features,
+  META TITLE/KEYWORDS/DESCRIPTION, PROP[506] keywords) — the brand
+  lives only in the Бренд prop (owner-managed) and in source_url
+  metadata (URLs are fine — they are metadata, not text); exemplar
+  wording that mentions the brand is style-reference only and must NOT
+  be mirrored; do not invent brand/manufacturer mentions from page
+  titles. The
+  exemplar's block set is exhaustive: do not add extra
+  sentences/blocks beyond it. If a page lacks
   a value: consult the manufacturer catalog PDF whose path the task
   prompt carries (search by the designation code) — NOTE the pipeline
   cannot open PDF files yet (no text-extraction stage), so treat that
@@ -228,6 +260,15 @@ Rules (hard):
   No source -> needs_manual_review=true with note "unsourced".
 - Exemplar is style only, never a fact source: any fact that only appears
   in the exemplar but not in a fetched source is NOT a fact — omit it.
+  BRAND-MENTION BAN: never write the manufacturer/store brand name
+  («Русский Инструмент», «РИ», «beltools» or any other
+  manufacturer/store brand) in ANY composed block (DETAIL_TEXT,
+  PROP[468] features, META TITLE/KEYWORDS/DESCRIPTION, PROP[506]
+  keywords) — the brand lives only in the Бренд prop (owner-managed)
+  and in source_url metadata (URLs are fine — they are metadata, not
+  text); exemplar wording mentioning the brand is style-reference only
+  and must NOT be mirrored; do not invent brand/manufacturer mentions
+  from page titles.
 - Select fields: "value" MUST equal EXACTLY one entry of the given
   options[].value list. If nothing fits -> needs_manual_review=true,
   value="" and note "no_matching_option" (the downstream validator drops
