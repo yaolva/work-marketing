@@ -192,6 +192,14 @@ CATALOG_DIR = os.environ.get("PIPELINE_CATALOG_DIR",
 COMPOSE_EXEMPLAR_DIR = os.environ.get("PIPELINE_COMPOSE_EXEMPLAR_DIR",
                                       os.path.join(REPO_ROOT, "knowledge",
                                                    "compose_exemplars"))
+# Owner-facing short modification text (parent composer MOD_TEXT sentinel):
+# compose runs write the agent's MOD_TEXT paragraph to
+# docs/mod-text-<category>.html for the owner to copy. The docs dir is
+# committed; the file itself is runtime-written (overwritten on every
+# compose) and always holds the LATEST compose's text.
+DOCS_DIR = os.environ.get("PIPELINE_DOCS_DIR",
+                          os.path.join(REPO_ROOT, "docs"))
+MOD_TEXT_FIELD_ID = "MOD_TEXT"
 # Server-side series fill (modifications by analogy): the parent card
 # carries the size table in DETAIL_TEXT plus the child ID list in
 # PROP[256]; the first filled child is stored as the reference sample,
@@ -683,8 +691,12 @@ def parent_composer_instruction(catalog_pdf=None):
         "other 5 blocks per the existing rules (PROP[468] features, no "
         "sizes; META TITLE = name + 'купить в Москве'; META KEYWORDS; "
         "META DESCRIPTION = name + purpose + material + trailer; "
-        "PROP[506] keywords). Locked fields (NAME, article, search/code, "
-        "barcode, external code) are NEVER proposed.",
+        "PROP[506] keywords) plus ONE extra MOD_TEXT item (short "
+        "modification text, NOT a card field: one <p> paragraph, 7-8 "
+        "sentences, per-modification angle, no brand/sizes/material/META "
+        "trailer; size as the first table row's WxL). Locked fields "
+        "(NAME, article, search/code, barcode, external code) are NEVER "
+        "proposed.",
         ("source_url for table values = the manufacturer page the row "
          "came from; the catalog PDF path below may be cited as the "
          "source for catalog-derived cells. All hard rules hold (no "
@@ -1911,6 +1923,90 @@ def apply_compose_post_process(items, category=None, parent_name=None):
     return items
 
 
+def mod_text_filename(category):
+    """Docs file name for one compose category: mod-text-<slug>.html."""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                  str(category or "")).strip("_") or "unknown"
+    return "mod-text-%s.html" % safe
+
+
+def extract_mod_text(raw_items):
+    """Split the MOD_TEXT sentinel off the agent items (non-mutating).
+
+    Returns (sentinel_value_or_None, rest_list): every item whose
+    field_id is MOD_TEXT_FIELD_ID is excluded from the rest list (it is
+    not a card field and must never reach the validator); the returned
+    value is the first non-empty string value among them, or None when
+    the agent emitted no usable sentinel. Non-list input passes through
+    with a None value.
+    """
+    if not isinstance(raw_items, list):
+        return None, raw_items
+    sentinel = None
+    rest = []
+    for entry in raw_items:
+        if isinstance(entry, dict) \
+                and entry.get("field_id") == MOD_TEXT_FIELD_ID:
+            if sentinel is None and isinstance(entry.get("value"), str) \
+                    and entry["value"].strip():
+                sentinel = entry["value"].strip()
+            continue
+        rest.append(entry)
+    return sentinel, rest
+
+
+def write_mod_text_file(category, value):
+    """Write the MOD_TEXT paragraph to docs/mod-text-<category>.html.
+
+    Minimal owner-facing HTML (charset utf-8, heading, the tagged
+    paragraph as escaped copyable text, usage note). Overwrites on
+    every call — the file always holds the LATEST compose's text.
+    Never raises: an unwritable docs dir is a logged warning and
+    returns None; otherwise returns the written path.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    tagged = value.strip()
+    page = ("<!DOCTYPE html>\n"
+            "<html lang=\"ru\">\n"
+            "<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<title>Готовый текст для модификаций</title>\n"
+            "</head>\n"
+            "<body>\n"
+            "<h1>Готовый текст для модификаций</h1>\n"
+            "<p>Файл перезаписывается при каждой новой компоновке — "
+            "всегда текст последней компоновки.</p>\n"
+            "\n"
+            "<h2>Текст с тегом (для режима «Текст»)</h2>\n"
+            "<pre><code>" + html.escape(tagged) + "</code></pre>\n"
+            "\n"
+            "<h2>Как использовать</h2>\n"
+            "<ul>\n"
+            "<li>Размер — от первой модификации серии; замените на размер "
+            "вашей шаблонной модификации при вставке.</li>\n"
+            "<li>Вставлять в «Полное описание» шаблонной модификации "
+            "вместо нынешних абзацев (таблицу размеров ниже не "
+            "трогать).</li>\n"
+            "<li>Сохранить карточку → «Запомнить шаблон» → далее "
+            "«Заполнить как модификацию» подставляет размер каждой "
+            "модификации из её названия и обновляет таблицу.</li>\n"
+            "</ul>\n"
+            "</body>\n"
+            "</html>\n")
+    try:
+        os.makedirs(DOCS_DIR, exist_ok=True)
+        path = os.path.join(DOCS_DIR, mod_text_filename(category))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(page)
+    except OSError as exc:
+        print("executor: WARNING mod-text file unwritable: %s" % exc,
+              flush=True)
+        return None
+    print("executor: mod-text written to %s" % path, flush=True)
+    return path
+
+
 def batch_temp_file():
     """A writable temp path for the batch prompt file.
 
@@ -2028,19 +2124,31 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 outcomes[rid]["error"] = ("agent items for %s are not "
                                           "a list" % rid)
                 continue
-            # Series targets: values drafted by analogy with the owner's
+            # Compose MOD_TEXT sentinel: not a card field — split it off
+            # BEFORE validation (the validator would otherwise flag it
+            # as an unknown field) and write it to the owner-facing
+            # docs file. The stored agent_items_raw keeps the sentinel
+            # (the revalidate path extracts it the same way). A missing
+            # sentinel means no docs write (honest: the feature depends
+            # on the agent emitting it); non-compose cards never carry
+            # it (left to the validator's normal unknown-field path).
+            mod_text_value = None
+            plan_items = raw_items
+            if is_compose_parent(item.get("payload")
+                                 if isinstance(item, dict) else {}):
+                mod_text_value, plan_items = extract_mod_text(raw_items)
             # table/reference are stamped BEFORE validation so the
             # validator can relax the missing-source rule for them
             # (every other rule still applies).
             if isinstance(item, dict) and isinstance(item.get("series"),
                                                        dict):
-                for entry in raw_items:
+                for entry in plan_items:
                     if isinstance(entry, dict) and _has_proposal_value(
                             entry.get("value")):
                         entry["series_transferred"] = True
             # Validate BEFORE writing: locked stripped, bad items forced
             # into needs_manual_review, empty values dropped.
-            report = validate_fill_plan({"items": raw_items},
+            report = validate_fill_plan({"items": plan_items},
                                         item["payload"], profile)
             # Brand ids: a brand-field proposal whose text matches the
             # harvested dictionary gets its numeric element id attached
@@ -2092,6 +2200,8 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                                            category or CATEGORY,
                                            _pp_name)
             write_json_file(result_path(rid), result)
+            if mod_text_value:
+                write_mod_text_file(category or CATEGORY, mod_text_value)
             outcomes[rid]["ok"] = True
             outcomes[rid]["result_file"] = os.path.basename(result_path(rid))
     finally:
@@ -2221,7 +2331,8 @@ def revalidate_compose_from_cache(item, profile, category):
         return False
     raw_items = cached_data.get("agent_items_raw")
     raw_copy = json.loads(json.dumps(raw_items))
-    report = validate_fill_plan({"items": raw_copy}, payload, profile)
+    mod_text_value, plan_raw = extract_mod_text(raw_copy)
+    report = validate_fill_plan({"items": plan_raw}, payload, profile)
     try:
         brand_items, brand_attached = attach_brand_ids(
             report["items"],
@@ -2257,6 +2368,8 @@ def revalidate_compose_from_cache(item, profile, category):
         "prompt_fingerprint": current_fingerprint,
     }
     write_json_file(result_path(rid), result)
+    if mod_text_value:
+        write_mod_text_file(category or CATEGORY, mod_text_value)
     prior = read_status(rid)
     try:
         attempts = int(prior.get("attempts", 0))

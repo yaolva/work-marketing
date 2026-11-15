@@ -196,6 +196,23 @@ Method:
   rules (PROP[468] features list, no sizes; META TITLE = name + «купить
   в Москве»; META KEYWORDS; META DESCRIPTION = name + purpose (+ material
   ONLY when a fetched source states it) + trailer; PROP[506] keywords, as many as sources support).
+- Parent composer MOD_TEXT (7th output, compose_parent cards ONLY): after
+  the 6 card blocks above, emit ONE extra item (NOT a card field):
+  {"field_id": "MOD_TEXT", "value": "<p style=\"text-align: justify;\">…7-8
+  sentences…</p>", "source_url": [<same owner pages>], "confidence": 0.7,
+  "needs_manual_review": false, "note": "short mod text, one paragraph"}.
+  Content rules for the value: ONE <p style="text-align: justify;">
+  paragraph, 7-8 sentences, concise, no fluff. The sentences MUST NOT
+  repeat or paraphrase the parent DETAIL_TEXT sentences — different
+  wording and a per-modification angle (designation/size, insert fixing,
+  seating standard, application, CNC use, shank treatment). Hard bans: NO
+  brand/manufacturer mentions («Русский Инструмент», «РИ» or any other);
+  NO card-referential phrasing; NO size-range announcements (sizes live
+  only in the table); NO material claims (no «сталь»/«стальной» or any
+  material statement); NO «купить в Москве» and NO phone numbers (that
+  trailer is META only). The size is written as the FIRST series row's
+  «WхL» (first table row: designation last token / Ød / L — e.g.
+  «10х125 мм»). Plain Russian retail style.
   For META/keyword fields the product family name comes from the parent
   NAME context in the batch. source_url for table values = the
   manufacturer page the row came from; the catalog PDF path may be cited
@@ -283,7 +300,9 @@ Rules (hard):
   fences: {"<request_id>": [<items for that card>], ...}. Cover EVERY
   request_id from the batch, even if with an empty array. One item per
   batch field you propose a value for; skip fields you cannot cover at
-  all:
+  all. Compose_parent cards additionally emit the MOD_TEXT sentinel item
+  (see Method above) — it is not a card field and never matches a
+  snapshot id:
   [{"field_id": "<exact snapshot field_id>", "value": "<string>",
     "source_url": ["https://..."], "confidence": 0.0-1.0,
     "needs_manual_review": false, "note": "<English, short>"}]
