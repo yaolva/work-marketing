@@ -91,17 +91,19 @@ Method:
   with owner_source_urls (N links), it is a PARENT to compose, not a
   modification. EACH link is one planned future modification of this
   parent and becomes ONE row of the size table. Attached files: the
-  page HTMLs and catalog-screenshot images are ATTACHED to this
-  invocation (the manifest maps each page url to its files) — READ the
-  attached files directly (no webfetch needed for these pages); extract
-  each page's designation and ALL 9 table columns: the page TEXT
-  carries Обозначение/Ød/L/insert, the page IMAGE (catalog screenshot)
-  carries H, l, S, ØD min, α — read the image rows carefully;
-  cross-check designation/Ød/L between text and image; if an image is
-  missing/unreadable for a page → those columns needs_manual_review
-  for the affected cells (honest), never invent. Only pages with fetch
-  errors in the manifest and no attached files may still be fetched
-  inline. From each page extract the designation code and the
+  manifest + per-page PAGE DIGESTS (page_<n>.txt — the product
+  description text of each manufacturer page; generic extraction that
+  may contain nav remnants, judge context) + catalog-screenshot images
+  are ATTACHED to this invocation (the manifest maps each page url to
+  its files) — READ the attached files directly (no webfetch needed for
+  these pages); extract each page's designation and ALL 9 table
+  columns: the page DIGEST text carries Обозначение/Ød/L/insert, the
+  page IMAGE (catalog screenshot) carries H, l, S, ØD min, α — read the
+  image rows carefully; cross-check designation/Ød/L between digest and
+  image; if a digest or image is missing/unreadable for a page → those
+  columns needs_manual_review for the affected cells (honest), never
+  invent. Only pages with fetch errors in the manifest and no attached
+  files may still be fetched inline. From each page extract the designation code and the
   size specs for the table columns — EXACT column names: Обозначение по
   каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°,
   Применяемая пластина (СМП). Build ONE horizontal table with EXACTLY

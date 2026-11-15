@@ -14,8 +14,14 @@ Layout under <repo>/knowledge/pipeline/:
     status/<request_id>.json     {state: done|error, attempts, ...}
 
 Idempotency: a request whose status file says done (or that already has
-a result file) is never re-processed; re-sent snapshots reuse the same
-request_id (server.compute_request_id), so at-most-once holds.
+a result file) is never re-processed — EXCEPT a re-send: a re-sent
+snapshot reuses the same request_id (server.compute_request_id), so the
+bridge overwrites the request file and its mtime ends up NEWER than the
+status file's updated_at. Such a file counts as PENDING again (the
+normal path runs; compose cards then go through the fingerprint cache
+check). A file mtime at or before updated_at is a true duplicate and
+stays skipped. After processing, the fresh status updated_at is newer
+than the file mtime, so the request is done again (no loop risk).
 Failures: a failed `opencode run` (nonzero exit / timeout / unparseable
 output) is retried ONCE in-run; after that the request is marked error
 and left for the next run (error does NOT block later reprocessing).
@@ -30,6 +36,7 @@ Usage:
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
@@ -142,6 +149,12 @@ COMPOSE_MAX_PAGE_BYTES = int(
 COMPOSE_MAX_TOTAL_BYTES = int(
     os.environ.get("PIPELINE_COMPOSE_MAX_TOTAL_BYTES",
                    str(25 * 1024 * 1024)))
+# Slim per-page digest cap (chars): the attached page_<n>.txt text.
+# Input-budget note: 6 x 20KB digests + batch ~= 140KB chars — far below
+# the 983616-char model input limit that six full ~643KB page HTMLs blew;
+# catalog images ride as vision tokens separately, not prompt chars.
+COMPOSE_DIGEST_CHARS = int(os.environ.get("PIPELINE_COMPOSE_DIGEST_CHARS",
+                                          "20000"))
 FILLDRAFT_AGENT = os.environ.get("PIPELINE_AGENT", "filldraft")
 MODEL = os.environ.get("PIPELINE_MODEL", "")
 MAX_ATTEMPTS = 2  # first try + exactly one retry
@@ -248,6 +261,48 @@ def read_status(request_id):
         return {}
 
 
+def _status_updated_at_epoch(updated_at):
+    """Epoch seconds of a status updated_at ISO stamp, or None.
+
+    Naive stamps are read as UTC; a trailing Z is accepted; anything
+    unparseable yields None (the caller treats that as "not a re-send").
+    """
+    if not isinstance(updated_at, str) or not updated_at.strip():
+        return None
+    text = updated_at.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    try:
+        return stamp.timestamp()
+    except (OverflowError, OSError):
+        return None
+
+
+def _request_is_resend(request_file_path, status):
+    """True when a done-marked request file was re-sent after its status.
+
+    Re-send detection rule: the request file counts as PENDING (re-send)
+    only when its FILE mtime is strictly NEWER than the status file's
+    updated_at. Equal-or-older mtime is a true duplicate and stays
+    skipped; a missing/unparseable updated_at also stays skipped.
+    No loop risk: after processing, write_status stamps a fresh
+    updated_at newer than the file mtime, so the request is done again.
+    """
+    status_epoch = _status_updated_at_epoch(status.get("updated_at"))
+    if status_epoch is None:
+        return False
+    try:
+        return os.path.getmtime(request_file_path) > status_epoch
+    except OSError:
+        return False
+
+
 def write_status(request_id, state, attempts, error=None, result=None,
                  invocations=0, note=None):
     doc = {
@@ -281,16 +336,25 @@ def pending_requests():
         if not name.endswith(".json") or name.startswith(".tmp-"):
             continue
         request_id = name[:-len(".json")]
-        if read_status(request_id).get("state") == "done":
-            continue
-        if os.path.isfile(result_path(request_id)):
+        request_path = os.path.join(REQUEST_DIR, name)
+        status = read_status(request_id)
+        if status.get("state") == "done":
+            # Done usually means skip — unless the owner re-sent this
+            # request_id after the status was written (request file mtime
+            # newer than status updated_at): then the normal path runs
+            # again (compose cards hit the fingerprint cache check there).
+            # A re-send keeps its stored result file under the same name,
+            # so the adopt-below branch must NOT swallow it either.
+            if not _request_is_resend(request_path, status):
+                continue
+        elif os.path.isfile(result_path(request_id)):
             # Result exists but no done-status (e.g. interrupted run):
             # adopt it instead of re-processing.
             write_status(request_id, "done", attempts=0,
                          result=os.path.basename(result_path(request_id)))
             continue
         try:
-            envelope = load_json_file(os.path.join(REQUEST_DIR, name))
+            envelope = load_json_file(request_path)
         except (OSError, ValueError):
             continue
         if not isinstance(envelope, dict) or "payload" not in envelope:
@@ -523,18 +587,20 @@ def parent_composer_instruction(catalog_pdf=None):
         "modification. Its owner_source_urls (N links) are its planned "
         "future modifications — EACH link is ONE future modification and "
         "becomes ONE row of the size table. Attached files: the manifest "
-        "+ page HTMLs + catalog-screenshot images are ATTACHED to this "
-        "invocation (--file flags; the manifest maps each page url to "
-        "its files) — READ the attached files directly (no webfetch "
-        "needed for these pages); extract each page's designation and "
-        "ALL 9 table columns: the page TEXT carries "
-        "Обозначение/Ød/L/insert, the page IMAGE (catalog screenshot) "
-        "carries H, l, S, ØD min, α — read the image rows carefully; "
-        "cross-check designation/Ød/L between text and image; if an "
-        "image is missing/unreadable for a page → those columns "
-        "needs_manual_review (honest), never invent. Pages with fetch "
-        "errors in the manifest and no attached files may still be "
-        "fetched inline.",
+        "+ per-page PAGE DIGESTS (page_<n>.txt — the product description "
+        "text of each manufacturer page; generic extraction that may "
+        "contain nav remnants, judge context) + catalog-screenshot images "
+        "are ATTACHED to this invocation (--file flags; the manifest maps "
+        "each page url to its files) — READ the attached files directly "
+        "(no webfetch needed for these pages); extract each page's "
+        "designation and ALL 9 table columns: the page DIGEST text "
+        "carries Обозначение/Ød/L/insert, the page IMAGE (catalog "
+        "screenshot) carries H, l, S, ØD min, α — read the image rows "
+        "carefully; cross-check designation/Ød/L between digest and "
+        "image; if a digest or image is missing/unreadable for a page → "
+        "those columns needs_manual_review (honest), never invent. Pages "
+        "with fetch errors in the manifest and no attached files may "
+        "still be fetched inline.",
         "From each page extract the designation code and the size specs "
         "for the table columns, EXACT column names: Обозначение по "
         "каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°, "
@@ -649,6 +715,58 @@ def image_extension(content_type, url):
     return ".png"
 
 
+def extract_page_digest(html_text, cap=None):
+    """Slim per-page text digest of a manufacturer page (generic only).
+
+    Strips <script>/<style>/<noscript> subtrees, nav/header/footer/aside
+    subtrees plus elements whose class/id hints at chrome (breadcrumb,
+    menu, footer, header, sidebar), then all remaining tags; collapses
+    whitespace into paragraphs and caps the length at `cap` chars
+    (default COMPOSE_DIGEST_CHARS), truncating at a paragraph boundary.
+
+    Generic extraction only: stdlib regexes, no site-specific selectors
+    and no DOM parser. Limits (documented, by design): nested same-tag
+    chrome can leak remnants into the digest, and tag-soup pages may
+    keep stray text — the compose prompt tells the agent the digest may
+    contain nav remnants and to judge context.
+    """
+    if cap is None:
+        cap = COMPOSE_DIGEST_CHARS
+    text = html_text if isinstance(html_text, str) else str(html_text or "")
+    text = _DIGEST_STRIP_SUBTREE_RE.sub(" ", text)
+    # Chrome-tag subtrees first, then class/id-hinted chrome; repeat —
+    # removing an inner chrome tag can surface a hinted wrapper.
+    for _ in range(3):
+        reduced = _DIGEST_CHROME_TAG_RE.sub(" ", text)
+        reduced = _DIGEST_CHROME_ATTR_RE.sub(" ", reduced)
+        if reduced == text:
+            break
+        text = reduced
+    text = _DIGEST_BLOCK_CLOSE_RE.sub("\n", text)
+    text = re.sub(r"<br\b[^>]*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    paragraphs = []
+    for line in text.split("\n"):
+        collapsed = re.sub(r"\s+", " ", line).strip()
+        if collapsed:
+            paragraphs.append(collapsed)
+    digest = "\n\n".join(paragraphs)
+    if cap < 0:
+        return digest
+    if len(digest) <= cap:
+        return digest
+    cut = digest[:cap]
+    for sep in ("\n\n", "\n"):
+        pos = cut.rfind(sep)
+        if pos >= cap // 2:
+            return cut[:pos]
+    space = cut.rfind(" ")
+    if space > 0:
+        return cut[:space]
+    return cut
+
+
 def compose_work_dir(request_id, work_parent=None):
     """Work dir for one compose request: <parent>/compose-<safe_id>."""
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_",
@@ -660,8 +778,10 @@ def compose_work_dir(request_id, work_parent=None):
 def fetch_compose_attachments(urls, request_id, work_parent=None):
     """Fetch owner pages + content images for one compose card.
 
-    Saves page_<n>.html and img_<n>_<k>.<ext> into the request work dir
-    plus manifest.json ({request_id, pages: [{idx, url, html_file,
+    Saves page_<n>.html (full page, kept on disk for diagnosis — NEVER
+    attached), page_<n>.txt (slim digest, the attached text) and
+    img_<n>_<k>.<ext> into the request work dir plus manifest.json
+    ({request_id, pages: [{idx, url, html_file, digest_file,
     image_files[], fetch_errors[]}]}). Never raises: every page/image
     failure is recorded in the manifest and the run continues. Returns
     the manifest dict with "manifest" (path, None when unwritable) and
@@ -675,14 +795,15 @@ def fetch_compose_attachments(urls, request_id, work_parent=None):
         manifest["manifest"] = None
         manifest["work_dir"] = None
         manifest["pages"] = [{"idx": -1, "url": url, "html_file": None,
-                              "image_files": [],
+                              "digest_file": None, "image_files": [],
                               "fetch_errors": ["work dir failed: %s" % exc]}
                              for url in urls]
         return manifest
     total_bytes = 0
     for idx, url in enumerate(urls):
         page = {"idx": idx, "url": url, "html_file": None,
-                "image_files": [], "fetch_errors": []}
+                "digest_file": None, "image_files": [],
+                "fetch_errors": []}
         data, _ctype, error = fetch_url_bytes(url, COMPOSE_MAX_PAGE_BYTES)
         if error or not data:
             page["fetch_errors"].append(error or "empty page")
@@ -698,6 +819,13 @@ def fetch_compose_attachments(urls, request_id, work_parent=None):
             manifest["pages"].append(page)
             continue
         html_text = data.decode("utf-8", errors="replace")
+        digest_path = os.path.join(work_dir, "page_%d.txt" % idx)
+        try:
+            with open(digest_path, "w", encoding="utf-8") as f:
+                f.write(extract_page_digest(html_text))
+            page["digest_file"] = digest_path
+        except OSError as exc:
+            page["fetch_errors"].append("digest save failed: %s" % exc)
         image_urls = extract_content_image_urls(html_text, url)
         image_urls = image_urls[:COMPOSE_MAX_IMAGES_PER_PAGE]
         for pos, image_url in enumerate(image_urls):
@@ -846,6 +974,25 @@ _ADMIN_MENU_CALL_RE = re.compile(r"BX\.adminMenu\.\w+\s*\([^()]*\)\s*;?")
 # match this pattern is treated as page content (not site chrome).
 _GENERIC_IMAGE_EXCLUDE_RE = re.compile(
     r"(?i)(logo|icon|sprite|\.svg(\?|$)|pixel|loader|banner|avatar)")
+# Page-digest chrome strippers (generic only — standard tag names plus
+# class/id hints, no site-specific selectors). Limits, by design: stdlib
+# regexes, no DOM parser, so nested same-tag chrome can leak remnants
+# into the digest; the compose prompt tells the agent the digest may
+# contain nav remnants and to judge context.
+_DIGEST_STRIP_SUBTREE_RE = re.compile(
+    r"<(script|style|noscript)\b[^>]*>.*?</\1\s*>",
+    flags=re.IGNORECASE | re.DOTALL)
+_DIGEST_CHROME_TAG_RE = re.compile(
+    r"<(header|footer|nav|aside)\b[^>]*>.*?</\1\s*>",
+    flags=re.IGNORECASE | re.DOTALL)
+_DIGEST_CHROME_ATTR_RE = re.compile(
+    r"<([A-Za-z][A-Za-z0-9]*)\b[^>]*\b(?:class|id)\s*=\s*"
+    r"(?P<q>[\"'])[^\"']*(?:breadcrumb|menu|footer|header|sidebar)"
+    r"[^\"']*(?P=q)[^>]*>.*?</\1\s*>",
+    flags=re.IGNORECASE | re.DOTALL)
+_DIGEST_BLOCK_CLOSE_RE = re.compile(
+    r"</(?:p|div|section|article|h[1-6]|li|tr|td|th|ul|ol|table)\s*>",
+    flags=re.IGNORECASE)
 
 
 def snapshot_code(field_id):
@@ -956,9 +1103,11 @@ def _batch_card_entry(item, profile, category):
     English `owner_reference` prompt line for the draft agent. A card
     flagged owner_compose_parent gains `"compose_parent": true` (the
     batch-level parent_composer_instruction carries the method block)
-    plus `attached_files` ({manifest, pages:[{url, html_file,
+    plus `attached_files` ({manifest, pages:[{url, digest_file,
     image_files}]}) when the host-side fetch stage produced files for
     it (absent otherwise — the entry shape stays byte-identical then).
+    The full page HTMLs are NOT listed here (kept on disk for
+    diagnosis only, never attached — see compose_attachment_files).
     """
     payload = item.get("payload", {}) if isinstance(item, dict) else {}
     entry = {
@@ -981,11 +1130,11 @@ def _batch_card_entry(item, profile, category):
             if isinstance(page, dict):
                 files["pages"].append({
                     "url": page.get("url"),
-                    "html_file": page.get("html_file"),
+                    "digest_file": page.get("digest_file"),
                     "image_files": list(page.get("image_files", []) or []),
                 })
         if files["manifest"] or any(
-                page["html_file"] or page["image_files"]
+                page["digest_file"] or page["image_files"]
                 for page in files["pages"]):
             entry["attached_files"] = files
     series = item.get("series") if isinstance(item, dict) else None
@@ -1390,9 +1539,14 @@ def _has_proposal_value(value):
 def compose_attachment_files(doc):
     """Existing --file paths from a batch doc's attached_files blocks.
 
-    Collects the manifest + page HTMLs + images of every compose entry,
-    in order; missing files (failed saves, cleaned dirs) are skipped so
-    a partial fetch never breaks the agent invocation.
+    Collects the manifest + page DIGESTS (.txt) + images of every
+    compose entry, in order; the full page HTMLs are NEVER attached
+    (kept on disk for diagnosis — attaching six full ~643KB pages blew
+    the model's 983616-char input limit). Input-budget note: 6 x 20KB
+    digests + batch ~= 140KB chars — far below that limit; catalog
+    images ride as vision tokens separately, not prompt chars. Missing
+    files (failed saves, cleaned dirs) are skipped so a partial fetch
+    never breaks the agent invocation.
     """
     files = []
     batch = doc.get("batch", []) if isinstance(doc, dict) else []
@@ -1408,8 +1562,8 @@ def compose_attachment_files(doc):
         for page in attached.get("pages", []) or []:
             if not isinstance(page, dict):
                 continue
-            if page.get("html_file"):
-                candidates.append(page["html_file"])
+            if page.get("digest_file"):
+                candidates.append(page["digest_file"])
             for image in page.get("image_files", []) or []:
                 candidates.append(image)
         for path in candidates:
@@ -1432,7 +1586,7 @@ def default_runner(prompt_file):
     cwd is pinned to the repo root so the project-level agent
     (.opencode/agents/<FILLDRAFT_AGENT>.md) always resolves, no matter
     where the executor process was launched from. Compose batches ride
-    with their attached manifest/page/image files (--file flags read
+    with their attached manifest/digest/image files (--file flags read
     back from the batch doc) and a larger timeout.
     """
     try:
@@ -1534,6 +1688,7 @@ def prepare_compose_attachments(batch):
             "manifest": manifest.get("manifest"),
             "pages": [{"url": page.get("url"),
                        "html_file": page.get("html_file"),
+                       "digest_file": page.get("digest_file"),
                        "image_files": list(page.get("image_files", [])
                                            or [])}
                       for page in manifest.get("pages", []) or []

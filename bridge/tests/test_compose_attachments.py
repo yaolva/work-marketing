@@ -121,6 +121,8 @@ def test_fetch_stage_builds_manifest(monkeypatch, tmp_path):
     assert first["fetch_errors"] == []
     assert first["html_file"].endswith("page_0.html")
     assert os.path.isfile(first["html_file"])
+    assert first["digest_file"].endswith("page_0.txt")
+    assert os.path.isfile(first["digest_file"])
     assert len(first["image_files"]) == 2
     assert first["image_files"][0].endswith("img_0_0.png")
     assert all(os.path.isfile(path) for path in first["image_files"])
@@ -129,6 +131,7 @@ def test_fetch_stage_builds_manifest(monkeypatch, tmp_path):
         saved = json.load(f)
     assert saved["request_id"] == "900200-abc"
     assert len(saved["pages"]) == 2
+    assert saved["pages"][0]["digest_file"].endswith("page_0.txt")
 
 
 def test_page_failure_recorded_run_continues(monkeypatch, tmp_path):
@@ -137,9 +140,11 @@ def test_page_failure_recorded_run_continues(monkeypatch, tmp_path):
     manifest = hx.fetch_compose_attachments(
         PAGES, "900201-def", work_parent=str(tmp_path))
     assert manifest["pages"][0]["html_file"] is not None
+    assert manifest["pages"][0]["digest_file"] is not None
     assert manifest["pages"][0]["fetch_errors"] == []
     failed = manifest["pages"][1]
     assert failed["html_file"] is None
+    assert failed["digest_file"] is None
     assert failed["image_files"] == []
     assert failed["fetch_errors"] != []
 
@@ -191,10 +196,13 @@ def test_compose_batch_wiring_and_single_invocation(monkeypatch, tmp_path):
     attached = entry["attached_files"]
     assert attached["manifest"].endswith("manifest.json")
     assert len(attached["pages"]) == 2
-    assert attached["pages"][0]["html_file"].endswith("page_0.html")
+    assert attached["pages"][0]["digest_file"].endswith("page_0.txt")
+    assert "html_file" not in attached["pages"][0]
     assert len(attached["pages"][0]["image_files"]) == 2
     assert "READ the attached files" in \
         seen["doc"]["parent_composer_instruction"]
+    assert "PAGE DIGEST" in seen["doc"]["parent_composer_instruction"]
+    assert "page HTMLs" not in seen["doc"]["parent_composer_instruction"]
     # success cleans the work dir (manifest path's parent is gone)
     assert not os.path.exists(os.path.dirname(attached["manifest"]))
 
@@ -221,6 +229,7 @@ def test_page_fetch_failure_still_runs_agent(monkeypatch, tmp_path):
     assert "attached_files" in entry  # manifest (with errors) attached
     assert seen["manifest"]["pages"][0]["fetch_errors"] != []
     assert seen["manifest"]["pages"][0]["html_file"] is None
+    assert seen["manifest"]["pages"][0]["digest_file"] is None
 
 
 def test_cleanup_keeps_dir_on_failure(monkeypatch, tmp_path):
@@ -254,10 +263,10 @@ def test_compose_timeout_default_is_1200():
 
 def _batch_with_attachments(tmp_path, compose):
     manifest = str(tmp_path / "manifest.json")
-    page = str(tmp_path / "page_0.html")
+    digest = str(tmp_path / "page_0.txt")
     img_a = str(tmp_path / "img_0_0.png")
     img_b = str(tmp_path / "img_0_1.png")
-    for path in (manifest, page, img_a, img_b):
+    for path in (manifest, digest, img_a, img_b):
         with open(path, "w", encoding="utf-8") as f:
             f.write("x")
     entry = {"request_id": "rid-x", "card_id": "900200",
@@ -266,14 +275,14 @@ def _batch_with_attachments(tmp_path, compose):
         entry["compose_parent"] = True
         entry["attached_files"] = {
             "manifest": manifest,
-            "pages": [{"url": PAGES[0], "html_file": page,
+            "pages": [{"url": PAGES[0], "digest_file": digest,
                        "image_files": [img_a, img_b]}]}
     doc = {"category": "drills", "profile_contract": [],
            "locked_note": "", "batch": [entry]}
     dest = str(tmp_path / "batch.json")
     with open(dest, "w", encoding="utf-8") as f:
         json.dump(doc, f)
-    return dest, [manifest, page, img_a, img_b]
+    return dest, [manifest, digest, img_a, img_b]
 
 
 def _capture_run(monkeypatch, prompt_file):
@@ -316,3 +325,28 @@ def test_default_runner_plain_batch_keeps_normal_timeout(monkeypatch,
              if token == "--file"]
     assert files == [dest]
     assert captured["timeout"] == 600
+
+
+def test_default_runner_attaches_digests_never_html(monkeypatch, tmp_path):
+    """Pin: full page HTMLs are never attached (input-limit fix).
+
+    Even when the batch entry still carries a legacy html_file path
+    pointing at an existing file, only the digest travels.
+    """
+    dest, expected = _batch_with_attachments(tmp_path, compose=True)
+    legacy_html = str(tmp_path / "page_0.html")
+    with open(legacy_html, "w", encoding="utf-8") as f:
+        f.write("<html>full page, never attached</html>")
+    with open(dest, encoding="utf-8") as f:
+        doc = json.load(f)
+    doc["batch"][0]["attached_files"]["pages"][0]["html_file"] = legacy_html
+    with open(dest, "w", encoding="utf-8") as f:
+        json.dump(doc, f)
+    captured = _capture_run(monkeypatch, dest)
+    files = [captured["cmd"][i + 1]
+             for i, token in enumerate(captured["cmd"][:-1])
+             if token == "--file"]
+    for path in expected + [dest]:
+        assert path in files
+    assert legacy_html not in files
+    assert not any(path.endswith(".html") for path in files)
