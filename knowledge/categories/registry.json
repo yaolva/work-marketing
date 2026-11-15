@@ -68,11 +68,12 @@
   "turning-tools": {
     "category": "Резцы токарные",
     "breadcrumb_keywords": [
+      "резц",
       "резец",
       "резцы",
       "резцы токарные"
     ],
-    "section_ids": []
+    "section_ids": ["786"]
   },
   "misc-consumables": {
     "category": "Разное (расходники, защита, маркировка)",
