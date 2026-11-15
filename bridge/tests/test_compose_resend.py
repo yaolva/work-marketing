@@ -45,6 +45,12 @@ def use_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(hx, "CATEGORIES_DIR", root)
     monkeypatch.setattr(hx, "REGISTRY_PATH",
                         os.path.join(root, "registry.json"))
+    # Fixed prompt file: the compose cache fingerprint is deterministic
+    # here (the container image never ships .opencode/agents/filldraft.md).
+    prompt_path = os.path.join(root, "filldraft.md")
+    with open(prompt_path, "w", encoding="utf-8") as f:
+        f.write("compose prompt v1\n")
+    monkeypatch.setattr(hx, "COMPOSE_PROMPT_PATH", prompt_path)
     for slug in ("drills", "turning-tools"):
         with open(os.path.join(root, slug + ".json"), "w",
                   encoding="utf-8") as f:
@@ -52,6 +58,13 @@ def use_dirs(monkeypatch, tmp_path):
     with open(os.path.join(root, "registry.json"), "w",
               encoding="utf-8") as f:
         json.dump({}, f)
+    # Compose fetch stage (host-side page/image download): offline stub —
+    # these tests pin resend-cache behavior, not the network stage
+    # (covered in test_compose_attachments.py).
+    monkeypatch.setattr(hx, "fetch_compose_attachments",
+                        lambda urls, request_id, work_parent=None: {
+                            "request_id": request_id, "pages": [],
+                            "manifest": None, "work_dir": None})
     hx.ensure_dirs()
     return root
 
@@ -84,7 +97,7 @@ def drop_request(request_id, payload):
     return path
 
 
-def drop_stored_result(request_id, card_id, agent_items):
+def drop_stored_result(request_id, card_id, agent_items, fingerprint="current"):
     result = {
         "request_id": request_id,
         "card_id": card_id,
@@ -99,6 +112,13 @@ def drop_stored_result(request_id, card_id, agent_items):
                        "dropped": [], "forced_review": []},
         "agent_items_raw": agent_items,
     }
+    # "current" stamps the live prompt fingerprint (cache HIT); pass an
+    # explicit hex for a STALE prompt (cache MISS) or None to omit the
+    # key entirely (pre-fingerprint old results -> MISS).
+    if fingerprint == "current":
+        fingerprint = hx.compose_prompt_fingerprint()
+    if fingerprint is not None:
+        result["prompt_fingerprint"] = fingerprint
     path = os.path.join(hx.RESULT_DIR, request_id + ".json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(result, f)
@@ -131,6 +151,7 @@ def test_compose_resend_identical_links_skips_agent(monkeypatch, tmp_path,
               encoding="utf-8") as f:
         result = json.load(f)
     assert result["agent_items_raw"] == AGENT_ITEMS
+    assert result["prompt_fingerprint"] == hx.compose_prompt_fingerprint()
     by_id = {item["field_id"]: item
              for item in result["fill_plan"]["items"]}
     # Re-validated against the NEW snapshot (locked:false): the composed
@@ -265,3 +286,77 @@ def test_newest_cached_result_wins(monkeypatch, tmp_path, capsys):
         result = json.load(f)
     assert "DETAIL_TEXT" in {item["field_id"]
                              for item in result["fill_plan"]["items"]}
+
+
+def test_compose_fingerprint_match_serves_cache(monkeypatch, tmp_path,
+                                               capsys):
+    """(a2) stored prompt_fingerprint == current: served, agent skipped."""
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900106"
+    old_rid = card_id + "-oldhash1234"
+    new_rid = card_id + "-newhash5678"
+    drop_request(old_rid, snapshot(card_id, URLS, detail_locked=True))
+    drop_stored_result(old_rid, card_id, AGENT_ITEMS)
+    drop_request(new_rid, snapshot(card_id, URLS, detail_locked=False))
+
+    def runner(_prompt_file):
+        raise AssertionError("agent must not run on fingerprint match")
+
+    summary = hx.run_once(runner=runner)
+    assert summary["done"] == 1 and summary["invocations"] == 0
+    with open(os.path.join(hx.RESULT_DIR, new_rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    assert result["prompt_fingerprint"] == hx.compose_prompt_fingerprint()
+    assert result["agent_items_raw"] == AGENT_ITEMS
+
+
+def test_compose_fingerprint_mismatch_runs_agent(monkeypatch, tmp_path):
+    """(b2) stale prompt_fingerprint: normal path, agent invoked."""
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900107"
+    old_rid = card_id + "-oldhash1234"
+    new_rid = card_id + "-newhash5678"
+    drop_request(old_rid, snapshot(card_id, URLS, detail_locked=True))
+    drop_stored_result(old_rid, card_id, AGENT_ITEMS,
+                       fingerprint="0" * 64)
+    drop_request(new_rid, snapshot(card_id, URLS, detail_locked=False))
+
+    calls = []
+
+    def runner(prompt_file):
+        calls.append(prompt_file)
+        with open(prompt_file, encoding="utf-8") as f:
+            doc = json.load(f)
+        rid = doc["batch"][0]["request_id"]
+        return True, json.dumps({rid: []}), ""
+
+    summary = hx.run_once(runner=runner)
+    assert len(calls) == 1
+    assert summary["invocations"] == 1
+    assert summary["done"] == 1
+
+
+def test_compose_missing_fingerprint_runs_agent(monkeypatch, tmp_path):
+    """(c2) pre-fingerprint result (no key): normal path, agent invoked."""
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900108"
+    old_rid = card_id + "-oldhash1234"
+    new_rid = card_id + "-newhash5678"
+    drop_request(old_rid, snapshot(card_id, URLS, detail_locked=True))
+    drop_stored_result(old_rid, card_id, AGENT_ITEMS, fingerprint=None)
+    drop_request(new_rid, snapshot(card_id, URLS, detail_locked=False))
+
+    calls = []
+
+    def runner(prompt_file):
+        calls.append(prompt_file)
+        with open(prompt_file, encoding="utf-8") as f:
+            doc = json.load(f)
+        rid = doc["batch"][0]["request_id"]
+        return True, json.dumps({rid: []}), ""
+
+    summary = hx.run_once(runner=runner)
+    assert len(calls) == 1
+    assert summary["invocations"] == 1
+    assert summary["done"] == 1

@@ -72,6 +72,13 @@ def use_dirs(monkeypatch, tmp_path):
             "breadcrumb_keywords": ["резец", "резцы",
                                    "резцы токарные"],
             "section_ids": []}}, f, ensure_ascii=False)
+    # Compose fetch stage (host-side page/image download): offline stub —
+    # these tests pin batch/cache behavior, not the network stage
+    # (covered in test_compose_attachments.py).
+    monkeypatch.setattr(hx, "fetch_compose_attachments",
+                        lambda urls, request_id, work_parent=None: {
+                            "request_id": request_id, "pages": [],
+                            "manifest": None, "work_dir": None})
     hx.ensure_dirs()
     return root
 
