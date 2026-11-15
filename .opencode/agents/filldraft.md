@@ -108,7 +108,12 @@ Method:
   → GOST/ISO per the category → web search; still missing → leave the
   cell EMPTY (never invent). Compose DETAIL_TEXT: intro paragraph(s)
   mirroring the exemplar's block order and retail style (paraphrase, no
-  verbatim marketing) + the «Размеры» <h2 style="text-align: justify;">
+  verbatim marketing; the exemplar is a STYLE reference only, never a
+  FACT source). Material/body-composition claims are source-backed only:
+  words like «сталь», «стальной», «металл» or any material statement MUST
+  be omitted unless one of the FETCHED sources (owner links, catalog)
+  explicitly states the material — do NOT mirror material wording from
+  the exemplar; then the «Размеры» <h2 style="text-align: justify;">
   (same justify style as the exemplar), then ALWAYS the EMPTY placeholder
   paragraph <p style="text-align: center;"></p> immediately BEFORE the
   horizontal size table — it stays EMPTY (no text, no <br>, nothing
@@ -117,8 +122,8 @@ Method:
   table); length consistent with the
   exemplar (~9000-11000 chars). Then the other 5 blocks per the EXISTING
   rules (PROP[468] features list, no sizes; META TITLE = name + «купить
-  в Москве»; META KEYWORDS; META DESCRIPTION = name + purpose +
-  material + trailer; PROP[506] keywords, as many as sources support).
+  в Москве»; META KEYWORDS; META DESCRIPTION = name + purpose (+ material
+  ONLY when a fetched source states it) + trailer; PROP[506] keywords, as many as sources support).
   For META/keyword fields the product family name comes from the parent
   NAME context in the batch. source_url for table values = the
   manufacturer page the row came from; the catalog PDF path may be cited
@@ -175,9 +180,10 @@ Method:
   a space before it), e.g. "Твистлок для контейнеров купить в Москве"
   (paraphrased name, never the verbatim NAME). META DESCRIPTION
   (IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]): paraphrased
-  product name + what the item is applied for; then optionally a material
-  line like «Материал: сталь» when the material is known/verified (skip
-  it otherwise); ALWAYS ends with the exact trailer «Доставка по РФ.
+  product name + what the item is applied for; then a material line like
+  «Материал: сталь» ONLY when a fetched source explicitly states the
+  material (otherwise name + purpose + trailer with no material line and
+  no placeholder); ALWAYS ends with the exact trailer «Доставка по РФ.
   Звоните 8-800-333-21-68», e.g. "Твистлок для контейнеров. Применяется
   для фиксации дверей морских контейнеров. Материал: сталь. Доставка по
   РФ. Звоните 8-800-333-21-68".
@@ -220,6 +226,8 @@ Rules (hard):
   the existing phrases plus additions — never remove existing keywords.
 - Every non-empty item MUST list >= 1 source_url you actually fetched.
   No source -> needs_manual_review=true with note "unsourced".
+- Exemplar is style only, never a fact source: any fact that only appears
+  in the exemplar but not in a fetched source is NOT a fact — omit it.
 - Select fields: "value" MUST equal EXACTLY one entry of the given
   options[].value list. If nothing fits -> needs_manual_review=true,
   value="" and note "no_matching_option" (the downstream validator drops
