@@ -360,3 +360,175 @@ def test_compose_missing_fingerprint_runs_agent(monkeypatch, tmp_path):
     assert len(calls) == 1
     assert summary["invocations"] == 1
     assert summary["done"] == 1
+
+
+# ---- Drawing placeholder (deterministic compose post-process) ----
+
+INTRO = ('<p style="text-align: justify;">'
+         'Бур — инструмент для сверления.</p>')
+SPHERES = ('<h2 style="text-align: justify;">Сферы применения</h2>'
+           '<ul style="text-align: justify;">'
+           '<li>Монтаж металлоконструкций.</li>'
+           '<li>Сборка мебели.</li>'
+           '<li>Ремонт техники.</li>'
+           '<li>Строительство каркасов.</li>'
+           '<li>Производство оборудования.</li></ul>')
+SIZES_H2 = '<h2 style="text-align: justify;">Размеры</h2>'
+TABLE = ('<table border="1" cellpadding="1" cellspacing="1" '
+         'style="width: 100%;"><tr><td>Диаметр, мм</td><td>8</td></tr>'
+         '</table>')
+PLACEHOLDER = '<p style="text-align: center;"></p>'
+
+DETAIL_NO_PLACEHOLDER = INTRO + SPHERES + SIZES_H2 + TABLE
+DETAIL_WITH_PLACEHOLDER = INTRO + SPHERES + SIZES_H2 + PLACEHOLDER + TABLE
+
+
+def compose_items(detail_value):
+    return [
+        {"field_id": "DETAIL_TEXT", "label": "Полное описание",
+         "value": detail_value,
+         "source_url": ["https://maker.example/p1"], "confidence": 0.9,
+         "needs_manual_review": False},
+        {"field_id": "PROP[468]", "label": "Особенности",
+         "value": "<ul><li>Применяется для токарных работ</li></ul>",
+         "source_url": ["https://maker.example/p2"], "confidence": 0.8,
+         "needs_manual_review": False},
+    ]
+
+
+def detail_of(result):
+    by_id = {item["field_id"]: item
+             for item in result["fill_plan"]["items"]}
+    assert "DETAIL_TEXT" in by_id
+    return by_id["DETAIL_TEXT"]["value"]
+
+
+def test_inject_missing_placeholder_before_table():
+    """(a) table without placeholder: inserted immediately before <table."""
+    out = hx.inject_drawing_placeholder(DETAIL_NO_PLACEHOLDER)
+    assert out.count(PLACEHOLDER) == 1
+    assert PLACEHOLDER + "<table" in out
+    # Intro/spheres/h2 blocks untouched, table itself untouched.
+    assert out.startswith(INTRO + SPHERES + SIZES_H2 + PLACEHOLDER)
+    assert out.endswith(TABLE)
+
+
+def test_inject_missing_placeholder_with_text_between_h2_and_table():
+    """Placeholder lands before the table even with text after the h2."""
+    value = INTRO + SPHERES + SIZES_H2 + "<p>Замеры по каталогу.</p>" + TABLE
+    out = hx.inject_drawing_placeholder(value)
+    assert out.count(PLACEHOLDER) == 1
+    assert PLACEHOLDER + "<table" in out
+
+
+def test_inject_already_present_no_duplication():
+    """(b) placeholder already before the table: byte-identical, no dup."""
+    out = hx.inject_drawing_placeholder(DETAIL_WITH_PLACEHOLDER)
+    assert out == DETAIL_WITH_PLACEHOLDER
+    assert out.count(PLACEHOLDER) == 1
+
+
+def test_inject_whitespace_variant_no_duplication():
+    """Near-variant empty centered <p> before the table: no duplication."""
+    variant = ('<p style="text-align:center;"> </p>\n' + TABLE)
+    value = INTRO + SPHERES + SIZES_H2 + variant
+    out = hx.inject_drawing_placeholder(value)
+    assert out == value
+    assert PLACEHOLDER not in out
+
+
+def test_inject_no_table_unchanged():
+    """(d) no table: value returned unchanged."""
+    value = INTRO + SPHERES
+    assert hx.inject_drawing_placeholder(value) == value
+    assert hx.inject_drawing_placeholder("") == ""
+    assert hx.inject_drawing_placeholder(None) is None
+    assert hx.inject_drawing_placeholder(123) == 123
+
+
+def test_compose_fresh_path_injects_placeholder(monkeypatch, tmp_path):
+    """Fresh compose without placeholder: served plan gains it."""
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900200"
+    new_rid = card_id + "-newhash5678"
+    drop_request(new_rid, snapshot(card_id, URLS, detail_locked=False))
+
+    def runner(_prompt_file):
+        return True, json.dumps({new_rid: compose_items(
+            DETAIL_NO_PLACEHOLDER)}), ""
+
+    summary = hx.run_once(runner=runner)
+    assert summary["done"] == 1 and summary["errors"] == 0
+    with open(os.path.join(hx.RESULT_DIR, new_rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    value = detail_of(result)
+    assert value.count(PLACEHOLDER) == 1
+    assert PLACEHOLDER + "<table" in value
+
+
+def test_compose_fresh_path_present_not_duplicated(monkeypatch, tmp_path):
+    """Fresh compose already carrying the placeholder: exactly one copy."""
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900201"
+    new_rid = card_id + "-newhash5678"
+    drop_request(new_rid, snapshot(card_id, URLS, detail_locked=False))
+
+    def runner(_prompt_file):
+        return True, json.dumps({new_rid: compose_items(
+            DETAIL_WITH_PLACEHOLDER)}), ""
+
+    summary = hx.run_once(runner=runner)
+    assert summary["done"] == 1 and summary["errors"] == 0
+    with open(os.path.join(hx.RESULT_DIR, new_rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    value = detail_of(result)
+    assert value == DETAIL_WITH_PLACEHOLDER
+    assert value.count(PLACEHOLDER) == 1
+
+
+def test_compose_revalidate_path_injects_placeholder(monkeypatch, tmp_path):
+    """(c) revalidate from cache (no agent run): served plan gains it."""
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900202"
+    old_rid = card_id + "-oldhash1234"
+    new_rid = card_id + "-newhash5678"
+    drop_request(old_rid, snapshot(card_id, URLS, detail_locked=True))
+    drop_stored_result(old_rid, card_id,
+                       compose_items(DETAIL_NO_PLACEHOLDER))
+    drop_request(new_rid, snapshot(card_id, URLS, detail_locked=False))
+
+    def runner(_prompt_file):
+        raise AssertionError("agent must not run on compose re-send")
+
+    summary = hx.run_once(runner=runner)
+    assert summary["done"] == 1 and summary["invocations"] == 0
+    with open(os.path.join(hx.RESULT_DIR, new_rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    value = detail_of(result)
+    assert value.count(PLACEHOLDER) == 1
+    assert PLACEHOLDER + "<table" in value
+
+
+def test_non_compose_detail_text_untouched(monkeypatch, tmp_path):
+    """(e) non-compose card with a table: no placeholder injected."""
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900203"
+    new_rid = card_id + "-newhash5678"
+    drop_request(new_rid, snapshot(card_id, URLS, compose=False,
+                                   detail_locked=False))
+
+    def runner(_prompt_file):
+        return True, json.dumps({new_rid: compose_items(
+            DETAIL_NO_PLACEHOLDER)}), ""
+
+    summary = hx.run_once(runner=runner)
+    assert summary["done"] == 1 and summary["errors"] == 0
+    with open(os.path.join(hx.RESULT_DIR, new_rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    value = detail_of(result)
+    assert value == DETAIL_NO_PLACEHOLDER
+    assert PLACEHOLDER not in value
