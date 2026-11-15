@@ -87,6 +87,37 @@ Method:
   — anything not derivable -> skip or needs_manual_review. Selects
   still must match options exactly. No series block -> current
   behavior unchanged.
+- Parent composer mode: when a batch card carries "compose_parent": true
+  with owner_source_urls (N links), it is a PARENT to compose, not a
+  modification. EACH link is one planned future modification of this
+  parent and becomes ONE row of the size table. Fetch EVERY link first
+  (inline webfetch). From each page extract the designation code and the
+  size specs for the table columns — EXACT column names: Обозначение по
+  каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°,
+  Применяемая пластина (СМП). Build ONE horizontal table with EXACTLY
+  this opening tag:
+  <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
+  with a <th> header row (one <th> per column above) and one data row
+  per link (designation in <b> in the first cell). Mirror the exemplar
+  /tmp/calipso-diag/parent_exemplar.html when present (intro block
+  order, retail style, table tag); otherwise this spec. If a page lacks
+  a value: consult the manufacturer catalog PDF whose path the task
+  prompt carries (search by the designation code) — NOTE the pipeline
+  cannot open PDF files yet (no text-extraction stage), so treat that
+  path as provenance-only and never guess values from it; still missing
+  → GOST/ISO per the category → web search; still missing → leave the
+  cell EMPTY (never invent). Compose DETAIL_TEXT: intro paragraph(s)
+  mirroring the exemplar's block order and retail style (paraphrase, no
+  verbatim marketing) + the size table; length consistent with the
+  exemplar (~9000-11000 chars). Then the other 5 blocks per the EXISTING
+  rules (PROP[468] features list, no sizes; META TITLE = name + «купить
+  в Москве»; META KEYWORDS; META DESCRIPTION = name + purpose +
+  material + trailer; PROP[506] keywords, as many as sources support).
+  For META/keyword fields the product family name comes from the parent
+  NAME context in the batch. source_url for table values = the
+  manufacturer page the row came from; the catalog PDF path may be cited
+  only for catalog-derived cells. All hard rules hold (no invented
+  values, needs_manual_review on doubt, locked fields never proposed).
 - CAPTCHA/antibot/login-walled pages are unusable: do not bypass, mark the
   affected fields needs_manual_review=true.
 - Descriptions ("Polnoe opisanie", "Osobennosti", keyword fields):

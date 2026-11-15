@@ -1,0 +1,117 @@
+{
+  "slug": "turning-tools",
+  "category": "Резцы токарные",
+  "card_count": 6,
+  "cards": [
+    "Резец расточной с ромбической пластиной SCLCR, РИ",
+    "Резец расточной с ромбической пластиной SCLCL левый, РИ",
+    "Резец расточной с ромбической пластиной SDUCR, РИ",
+    "Резец расточной с ромбической пластиной SDUCL левый, РИ",
+    "Резец расточной с ромбической пластиной MCLNR, РИ",
+    "Резец расточной с ромбической пластиной MCLNL левый, РИ"
+  ],
+  "iblock": {
+    "id": "3",
+    "type": "catalog"
+  },
+  "fields": [
+    {
+      "name": "Полное описание",
+      "code": "DETAIL_TEXT",
+      "value_type": "html_text",
+      "filled_in": "6/6",
+      "examples": [
+        "<p style=\"text-align: justify;\"> Токарные расточные резцы (державки) с механическим креплением сменных многогранных пластин серии SCLCR (правое исполнение R, главный угол в плане 95°) представляют собой высокоточный ме …",
+        "<p style=\"text-align: justify;\"> Токарные расточные резцы (державки) с механическим креплением сменных многогранных пластин серии SDUCR (правое исполнение R, главный угол в плане 93°) представляют собой высокоточный ме …",
+        "<p style=\"text-align: justify;\"> Токарные расточные резцы (державки) с механическим креплением сменных многогранных пластин серии MCLNR (правое исполнение R, главный угол в плане 95°) представляют собой усиленный металл …"
+      ]
+    },
+    {
+      "name": "Особенности товара",
+      "code": "PROP[468]",
+      "value_type": "html_text",
+      "filled_in": "6/6",
+      "examples": [
+        "<ul style=\"text-align: justify;\"> <li>Применяется для внутреннего растачивания глухих и сквозных отверстий, продольного точения и обработки прямых уступов под 90°.</li> <li>Система механического крепления типа S: надеж …",
+        "<ul style=\"text-align: justify;\"> <li>Предназначен для внутреннего продольного растачивания, контурной обработки сложных профилей и поперечного точения от центра.</li> <li>Система механического крепления типа S: надежн …",
+        "<ul style=\"text-align: justify;\"> <li>Предназначен для чернового, получистового и чистового растачивания сквозных и глухих отверстий, продольного точения и обработки уступов 90°.</li> <li>Исполнение R (правое) для стан …"
+      ]
+    },
+    {
+      "name": "Шаблон META KEYWORDS",
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]",
+      "value_type": "template_text",
+      "filled_in": "6/6",
+      "examples": [
+        "резец расточной sclcr, токарная державка sclcr правая, расточной резец под пластины ccmt ccgt",
+        "резец расточной sducr, токарная державка sducr правая, расточной резец под пластины dcmt dcgt, державка для контурного растачивания sducr 93 градуса",
+        "резец расточной mclnr, токарная державка mclnr правая, расточной резец под пластины cnmg cngg, державка для внутреннего точения mclnr 95 градусов"
+      ]
+    },
+    {
+      "name": "Ключевики для поиска",
+      "code": "PROP[506]",
+      "value_type": "html_text",
+      "filled_in": "6/6",
+      "examples": [
+        "резец резцы токарный токарные расточной расточные внутренний внутреннего точения державка державки расточная расточные с смп со сменными пластинами пластиной сменными многогранными пластинами ромбическая ромбической ссмт ccmt ccgt cc 0602 09t3 1204 sclcr sclc r правый правое правая r правое прижим в …",
+        "резец резцы токарный токарные расточной расточные внутренний внутреннего точения контурный контурного державка державки расточная расточные с смп со сменными пластинами пластиной сменными многогранными пластинами ромбическая ромбической дсмт dcmt dcgt dc 0702 11t3 sducr sduc r правый правое правая r …",
+        "резец резцы токарный токарные расточной расточные внутренний внутреннего точения державка державки расточная расточные с смп со сменными пластинами пластиной сменными многогранными пластинами ромбическая ромбической снмг cnmg cngg cn 0903 09t3 1204 mclnr mcln r правый правое правая r правое комбинир …"
+      ]
+    },
+    {
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+      "value_type": "template_text"
+    },
+    {
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]",
+      "value_type": "template_text"
+    }
+  ],
+  "extra_fields": [
+    {
+      "label": "Артикул",
+      "code": "PROP[104]",
+      "value_type": "text",
+      "filled_in": "0/6",
+      "examples": []
+    },
+    {
+      "label": "Код товара для поиска",
+      "code": "PROP[555]",
+      "value_type": "text",
+      "filled_in": "6/6",
+      "examples": [
+        "WN00208318"
+      ]
+    },
+    {
+      "label": "Менеджер",
+      "code": "PROP[340]",
+      "value_type": "element_link",
+      "filled_in": "0/6",
+      "examples": []
+    },
+    {
+      "label": "Отображение остатков",
+      "code": "PROP[644]",
+      "value_type": "checkbox",
+      "filled_in": "6/6",
+      "examples": [
+        "1"
+      ]
+    },
+    {
+      "label": "Штрих код",
+      "code": "PROP[359]",
+      "value_type": "text",
+      "filled_in": "0/6",
+      "examples": []
+    }
+  ],
+  "source_hints": {
+    "discovery": "Manufacturer product pages via the owner-provided Источники links (one per planned modification); manufacturer PDF catalog in materials/ (gitignored, resolved at runtime via PIPELINE_CATALOG_DIR); GOST/ISO standards + web search as fallback.",
+    "domains_in_pages": [],
+    "note": "Owner links are per-card snapshot data (never committed); the catalog filename itself is never copied into committed files — only the runtime-resolved host path reaches the task prompt."
+  }
+}

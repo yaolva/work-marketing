@@ -110,8 +110,19 @@ MAX_BATCH_LABEL_CHARS = int(os.environ.get("PIPELINE_MAX_LABEL_CHARS",
 # Owner-provided reference URL(s) per card (userscript snapshot key
 # `owner_source_urls`): trusted manufacturer page(s) drafted against
 # first. Caps are configurable, never hardcoded inline.
-MAX_OWNER_URLS = int(os.environ.get("PIPELINE_MAX_OWNER_URLS", "5"))
+MAX_OWNER_URLS = int(os.environ.get("PIPELINE_MAX_OWNER_URLS", "12"))
 MAX_OWNER_URL_LEN = int(os.environ.get("PIPELINE_MAX_OWNER_URL_LEN", "500"))
+# Parent composer: a card flagged by the owner toggle (snapshot key
+# `owner_compose_parent`, userscript v1.3.34) is drafted as a PARENT whose
+# owner_source_urls are its future modifications — the agent composes the
+# 6 text blocks plus one size-table row per link. Such cards never run
+# through the series/mod-master path (they are parents, not mods).
+# PIPELINE_CATALOG_DIR holds manufacturer PDF catalogs (host paths); when
+# it exists and holds >=1 .pdf, the newest file's path rides the task
+# prompt as a provenance hint, compose_parent cards ONLY.
+CATALOG_DIR = os.environ.get("PIPELINE_CATALOG_DIR",
+                             os.path.join(REPO_ROOT, "materials",
+                                          "catalogs"))
 # Server-side series fill (modifications by analogy): the parent card
 # carries the size table in DETAIL_TEXT plus the child ID list in
 # PROP[256]; the first filled child is stored as the reference sample,
@@ -428,6 +439,81 @@ def owner_reference_line(urls):
             "(trusted primary reference, fetched by you): " + refs)
 
 
+def is_compose_parent(payload):
+    """Owner toggle: this card is a PARENT to compose from its links."""
+    return (isinstance(payload, dict)
+            and payload.get("owner_compose_parent") is True)
+
+
+def catalog_pdf_path(catalog_dir=None):
+    """Newest .pdf in the catalog dir (host path), or None.
+
+    The dir defaults to PIPELINE_CATALOG_DIR (materials/catalogs under
+    the repo root when relative); absent dir or no PDFs means None —
+    the caller simply omits the catalog line then.
+    """
+    target = catalog_dir or CATALOG_DIR
+    if not os.path.isabs(target):
+        target = os.path.join(REPO_ROOT, target)
+    try:
+        names = sorted(os.listdir(target))
+    except OSError:
+        return None
+    pdfs = [name for name in names
+            if name.lower().endswith(".pdf")
+            and os.path.isfile(os.path.join(target, name))]
+    if not pdfs:
+        return None
+    pdfs.sort(key=lambda name: os.path.getmtime(os.path.join(target,
+                                                             name)))
+    return os.path.join(target, pdfs[-1])
+
+
+def parent_composer_instruction(catalog_pdf=None):
+    """English PARENT-COMPOSER block for the draft agent (compose cards)."""
+    lines = [
+        "PARENT-COMPOSER MODE: this card is a PARENT to compose, not a "
+        "modification. Its owner_source_urls (N links) are its planned "
+        "future modifications — EACH link is ONE future modification and "
+        "becomes ONE row of the size table. Fetch EVERY link first "
+        "(inline webfetch).",
+        "From each page extract the designation code and the size specs "
+        "for the table columns, EXACT column names: Обозначение по "
+        "каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°, "
+        "Применяемая пластина (СМП). Build ONE horizontal table with "
+        "EXACTLY this opening tag: "
+        '<table border="1" cellpadding="1" cellspacing="1" '
+        'style="width: 100%;"> with a <th> header row (one <th> per '
+        "column above) and one data row per link (designation in <b> in "
+        "the first cell). Mirror the exemplar "
+        "/tmp/calipso-diag/parent_exemplar.html when present (intro "
+        "block order, retail style, table tag); otherwise this spec.",
+        "Missing value on a page: use the manufacturer catalog PDF path "
+        "below (search by the designation code) when present; still "
+        "missing → GOST/ISO per the category → web search; still missing "
+        "→ leave the cell EMPTY (never invent).",
+        "DETAIL_TEXT: intro paragraph(s) in the exemplar's retail style "
+        "(paraphrase, no verbatim marketing) + the size table; length "
+        "consistent with the exemplar (~9000-11000 chars). Then the "
+        "other 5 blocks per the existing rules (PROP[468] features, no "
+        "sizes; META TITLE = name + 'купить в Москве'; META KEYWORDS; "
+        "META DESCRIPTION = name + purpose + material + trailer; "
+        "PROP[506] keywords). Locked fields (NAME, article, search/code, "
+        "barcode, external code) are NEVER proposed.",
+        ("source_url for table values = the manufacturer page the row "
+         "came from; the catalog PDF path below may be cited as the "
+         "source for catalog-derived cells. All hard rules hold (no "
+         "invented values, needs_manual_review on doubt)."),
+    ]
+    if catalog_pdf:
+        lines.append("Manufacturer catalog PDF (authoritative for sizes): "
+                     + catalog_pdf + " — NOTE the pipeline cannot open "
+                     "PDF files yet (no text-extraction stage), so treat "
+                     "this path as provenance-only and never guess values "
+                     "from it; leave the cell EMPTY when unfetchable.")
+    return " ".join(lines)
+
+
 def identity_of(snapshot):
     """Product identity for the draft prompt (search keys, NOT proposals)."""
     name, article = None, None
@@ -633,7 +719,9 @@ def _batch_card_entry(item, profile, category):
     Absent/empty owner_source_urls leaves the entry exactly as before
     ({request_id, card_id, identity, fields}) so old snapshots behave
     identically; a non-empty list adds `owner_source_urls` plus the
-    English `owner_reference` prompt line for the draft agent.
+    English `owner_reference` prompt line for the draft agent. A card
+    flagged owner_compose_parent gains `"compose_parent": true` (the
+    batch-level parent_composer_instruction carries the method block).
     """
     payload = item.get("payload", {}) if isinstance(item, dict) else {}
     entry = {
@@ -646,6 +734,8 @@ def _batch_card_entry(item, profile, category):
     if owner_urls:
         entry["owner_source_urls"] = owner_urls
         entry["owner_reference"] = owner_reference_line(owner_urls)
+    if is_compose_parent(payload):
+        entry["compose_parent"] = True
     series = item.get("series") if isinstance(item, dict) else None
     if isinstance(series, dict) and series:
         entry["series"] = series
@@ -664,6 +754,10 @@ def build_batch_file(batch, profile, dest_path, category=None):
         "batch": [_batch_card_entry(item, profile, category)
                   for item in batch],
     }
+    if any(isinstance(entry, dict) and entry.get("compose_parent")
+           for entry in doc["batch"]):
+        doc["parent_composer_instruction"] = parent_composer_instruction(
+            catalog_pdf_path())
     with open(dest_path, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=2)
     kept = [len(entry["fields"]) for entry in doc["batch"]]
@@ -1261,6 +1355,13 @@ def run_once(runner=default_runner):
             if isinstance(item, dict) else {}
         rid = item.get("request_id", "") \
             if isinstance(item, dict) else ""
+        if is_compose_parent(payload):
+            # Parent-composer target: a parent, never a mod — skip the
+            # whole series/mod-master path (no parent store, no
+            # reference/match classification); it runs the normal agent
+            # batch with the parent_composer_instruction block.
+            live.append(item)
+            continue
         state = store_parent_series(payload, rid)
         if state is not None:
             series_states[str(state["parent_id"])] = state

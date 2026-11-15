@@ -42,8 +42,8 @@ def test_sanitize_keeps_http_only():
 
 
 def test_sanitize_caps_count_and_length():
-    raw = ["https://maker.example/p%d" % i for i in range(7)]
-    assert hx.sanitize_owner_urls(raw) == raw[:hx.MAX_OWNER_URLS] == raw[:5]
+    raw = ["https://maker.example/p%d" % i for i in range(15)]
+    assert hx.sanitize_owner_urls(raw) == raw[:hx.MAX_OWNER_URLS] == raw[:12]
     long_url = "https://maker.example/" + "x" * 600
     assert hx.sanitize_owner_urls([long_url]) == [
         long_url[:hx.MAX_OWNER_URL_LEN]]

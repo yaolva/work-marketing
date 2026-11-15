@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.33
+// @version      1.3.34
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,22 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.34 changelog (parent composer owner bar, userscript-only):
+// (a) the «Источники» input is now a multi-line textarea: 1 row tall by
+// default (as compact as the old input), expands to 4 rows on focus or
+// when it holds >1 link, collapses back on blur when <=1 link. Same
+// storage key 'bcf5ownerref:<cardId>'; parsing unchanged (split on
+// commas/whitespace/newlines, http(s) only) except the cap is now 12
+// (was 5, matches the bridge PIPELINE_MAX_OWNER_URLS default).
+// (b) NEW checkbox «Составить родителя» in the same bar (tooltip:
+// links = future modifications, the pipeline composes a parent
+// description with a size table over all of them): persisted per card_id
+// ('bcf5ownercompose:<cardId>', default off); when ON, snapshot() adds
+// top-level owner_compose_parent:true (absent otherwise, so old
+// snapshots are byte-identical). (c) Below the textarea the parsed links
+// render as numbered lines with a × delete each (removing rewrites the
+// textarea + storage). The bar stays slim (max-width 280px) and keeps
+// its bottom:104px anchor so it never overlaps the Модификации button.
 // v1.3.33 changelog (mod-master real-data fixes, userscript-only):
 // two fixes from the owner's live SVJCR snapshot. Fix 1 (generic variant
 // inference, «Диаметр державки (мм)» 25 went manual): (a) the
@@ -839,7 +855,7 @@
       });
     });
 
-    return {
+    var snap = {
       card_id: cardId,
       iblock_id: iblockId,
       category_hint: {
@@ -852,6 +868,11 @@
       owner_source_urls: ownerRefUrlsFor(cardId),
       fields: fields
     };
+    // v1.3.34: parent-composer target flag — present ONLY when the
+    // «Составить родителя» toggle is ON, so older snapshots without the
+    // key behave (and serialize) exactly as before.
+    if (ownerComposeIsOn(cardId)) { snap.owner_compose_parent = true; }
+    return snap;
   }
 
   // ---- Owner reference URLs (v1.3.13, additive) ----
@@ -862,8 +883,11 @@
   // consumers are ownerRefUrlsFor (payload) and the bar below — overlay,
   // writers and snapshot field logic are untouched.
   var OWNER_REF_PREFIX = 'bcf5ownerref:';
-  var OWNER_REF_MAX_URLS = 5;
+  var OWNER_REF_MAX_URLS = 12;
   var OWNER_REF_MAX_LEN = 500;
+  // Parent-composer toggle (v1.3.34): links = future modifications.
+  var OWNER_COMPOSE_PREFIX = 'bcf5ownercompose:';
+  var OWNER_REF_EXPANDED_ROWS = 4;
 
   function ownerRefKey(cardId) {
     return OWNER_REF_PREFIX + String(cardId || 'noid');
@@ -899,6 +923,31 @@
     } catch (e) { /* storage may be unavailable — bar keeps working */ }
   }
 
+  function ownerComposeKey(cardId) {
+    return OWNER_COMPOSE_PREFIX + String(cardId || 'noid');
+  }
+
+  function ownerComposeLoad(cardId) {
+    try {
+      return window.localStorage.getItem(ownerComposeKey(cardId)) === '1';
+    } catch (e) { return false; }
+  }
+
+  function ownerComposeSave(cardId, on) {
+    try {
+      if (on) { window.localStorage.setItem(ownerComposeKey(cardId), '1'); }
+      else { window.localStorage.removeItem(ownerComposeKey(cardId)); }
+    } catch (e) { /* storage may be unavailable — checkbox keeps working */ }
+  }
+
+  function ownerComposeIsOn(cardId) {
+    try {
+      var box = document.getElementById('bcf5compose-check');
+      if (box) { return !!box.checked; }
+    } catch (e) { /* fall through to storage */ }
+    return ownerComposeLoad(cardId);
+  }
+
   function ownerRefUrlsFor(cardId) {
     try {
       var input = document.getElementById('bcf5ref-input');
@@ -916,31 +965,126 @@
       try { cardId = queryParam('ID'); } catch (e) {}
       var bar = document.createElement('div');
       bar.id = 'bcf5ref-bar';
+      // Same bottom:104px anchor as before — the Модификации button sits
+      // below this bar, so the anchor (not the height) keeps them apart.
       bar.style.cssText = 'position:fixed;left:16px;bottom:104px;z-index:2147483645;' +
         'width:auto;max-width:280px;background:#fff;border:2px solid #1a73e8;' +
         'border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.3);' +
         'padding:4px 8px;font:11px Tahoma,sans-serif;color:#1a1a1a;' +
-        'display:flex;align-items:center;gap:6px;';
+        'display:flex;flex-direction:column;gap:4px;';
+      // Top row: label + textarea (compact: 1 row tall by default).
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;';
       var label = document.createElement('div');
       label.style.cssText = 'font-weight:bold;white-space:nowrap;flex:0 0 auto;';
       label.textContent = 'Источники';
       label.title = 'Ссылки на товар у производителя через запятую — робот возьмёт данные оттуда в первую очередь. Можно оставить пустым.';
-      var input = document.createElement('input');
+      var input = document.createElement('textarea');
       input.id = 'bcf5ref-input';
-      input.type = 'text';
+      input.rows = 1;
       input.placeholder = 'Ссылка на товар у производителя (можно несколько через запятую)';
-      input.title = 'Страница товара на сайте производителя — робот возьмёт данные оттуда в первую очередь. Можно несколько через запятую или пробел. Можно оставить пустым.';
-      input.style.cssText = 'flex:1 1 auto;min-width:0;box-sizing:border-box;' +
+      input.title = 'Страница товара на сайте производителя — робот возьмёт данные оттуда в первую очередь. Можно несколько через запятую, пробел или с новой строки. Можно оставить пустым.';
+      input.style.cssText = 'flex:1 1 auto;min-width:0;box-sizing:border-box;resize:vertical;' +
         'height:20px;padding:1px 4px;font:11px Tahoma,sans-serif;';
       input.value = ownerRefLoad(cardId);
+      // Numbered link list: parsed URLs with a per-link delete button.
+      var list = document.createElement('div');
+      list.id = 'bcf5ref-list';
+      list.style.cssText = 'display:none;flex-direction:column;gap:2px;' +
+        'max-height:96px;overflow-y:auto;';
+      function paintRefList() {
+        var urls;
+        try { urls = ownerRefParse(input.value); }
+        catch (e2) { urls = []; }
+        // Slim when idle: the list shows only with >=1 link; the
+        // textarea grows only with >1 link (or while focused).
+        list.style.display = urls.length ? 'flex' : 'none';
+        if (document.activeElement !== input && urls.length <= 1) {
+          input.rows = 1;
+          input.style.height = '20px';
+        } else {
+          input.rows = OWNER_REF_EXPANDED_ROWS;
+          input.style.height = 'auto';
+        }
+        while (list.firstChild) { list.removeChild(list.firstChild); }
+        for (var i = 0; i < urls.length; i++) {
+          (function (url, idx) {
+            var line = document.createElement('div');
+            line.style.cssText = 'display:flex;align-items:flex-start;gap:4px;' +
+              'font-size:10px;line-height:1.3;';
+            var num = document.createElement('span');
+            num.style.cssText = 'flex:0 0 auto;color:#555;';
+            num.textContent = String(idx + 1) + '.';
+            var link = document.createElement('span');
+            link.style.cssText = 'flex:1 1 auto;min-width:0;overflow-wrap:anywhere;color:#1a1a1a;';
+            link.textContent = url;
+            link.title = url;
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.textContent = '×';
+            del.title = 'Убрать ссылку';
+            del.style.cssText = 'flex:0 0 auto;cursor:pointer;border:1px solid #aeb6bd;' +
+              'background:#eef1f3;border-radius:3px;font-size:10px;line-height:1;' +
+              'padding:0 4px 1px 4px;color:#555;';
+            del.addEventListener('click', function () {
+              var rest = ownerRefParse(input.value);
+              rest.splice(idx, 1);
+              input.value = rest.join('\n');
+              var id = null;
+              try { id = queryParam('ID'); } catch (e3) {}
+              ownerRefSave(id, input.value);
+              paintRefList();
+            });
+            line.appendChild(num);
+            line.appendChild(link);
+            line.appendChild(del);
+            list.appendChild(line);
+          })(urls[i], i);
+        }
+      }
       input.addEventListener('input', function () {
         var id = null;
         try { id = queryParam('ID'); } catch (e2) {}
         ownerRefSave(id, input.value);
+        paintRefList();
       });
-      bar.appendChild(label);
-      bar.appendChild(input);
+      input.addEventListener('focus', function () {
+        input.rows = OWNER_REF_EXPANDED_ROWS;
+        input.style.height = 'auto';
+      });
+      input.addEventListener('blur', function () {
+        // Collapse when idle: 1 row unless several links need the room.
+        if (ownerRefParse(input.value).length <= 1) {
+          input.rows = 1;
+          input.style.height = '20px';
+        }
+      });
+      row.appendChild(label);
+      row.appendChild(input);
+      bar.appendChild(row);
+      // Parent-composer toggle: links = future modifications of this card.
+      var composeRow = document.createElement('label');
+      composeRow.style.cssText = 'display:flex;align-items:center;gap:4px;' +
+        'font-size:11px;cursor:pointer;white-space:nowrap;';
+      var composeBox = document.createElement('input');
+      composeBox.type = 'checkbox';
+      composeBox.id = 'bcf5compose-check';
+      composeBox.checked = ownerComposeLoad(cardId);
+      composeBox.title = 'ссылки = будущие модификации; конвейер составит описание с таблицей на все модификации';
+      composeBox.addEventListener('change', function () {
+        var id = null;
+        try { id = queryParam('ID'); } catch (e2) {}
+        ownerComposeSave(id, composeBox.checked);
+      });
+      var composeText = document.createElement('span');
+      composeText.textContent = 'Составить родителя';
+      composeText.title = composeBox.title;
+      composeRow.appendChild(composeBox);
+      composeRow.appendChild(composeText);
+      bar.appendChild(composeRow);
+      bar.appendChild(list);
       document.body.appendChild(bar);
+      paintRefList();
     } catch (e) { /* bar is nice-to-have; snapshot still works */ }
   }
 
