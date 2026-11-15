@@ -1630,6 +1630,64 @@ def compose_prompt_fingerprint(prompt_path=None):
         return None
 
 
+# Empty centered drawing placeholder the owner requires immediately before
+# the size table in compose_parent DETAIL_TEXT (she pastes the product
+# drawing there). Injected deterministically post-validation so the agent
+# cannot drop it again; the filldraft prompt rule stays as documentation.
+DRAWING_PLACEHOLDER = '<p style="text-align: center;"></p>'
+# An empty centered <p> (style attr with text-align:center, empty body),
+# allowing small whitespace differences (spacing around the colon, quote
+# style, trailing semicolon, whitespace-only body).
+_EMPTY_CENTERED_P_RE = re.compile(
+    r"<p\b[^>]*style\s*=\s*[\"'][^\"']*text-align\s*:\s*center[^\"']*"
+    r"[\"'][^>]*>\s*</p\s*>\s*$",
+    flags=re.IGNORECASE | re.DOTALL)
+_TABLE_OPEN_RE = re.compile(r"<table\b", flags=re.IGNORECASE)
+
+
+def inject_drawing_placeholder(detail_html):
+    """Insert the drawing placeholder right before the first <table.
+
+    Pure string op, idempotent: no <table> -> unchanged; an empty
+    centered <p> already immediately before the first <table> (only
+    whitespace between </p> and <table>, small attribute/body
+    whitespace differences tolerated) -> unchanged; otherwise the
+    exact DRAWING_PLACEHOLDER is inserted before the first <table
+    occurrence. An «Размеры» h2 (or anything else) between the intro
+    and the table is left alone — the placeholder always lands
+    immediately before the table itself.
+    """
+    if not isinstance(detail_html, str):
+        return detail_html
+    match = _TABLE_OPEN_RE.search(detail_html)
+    if match is None:
+        return detail_html
+    if _EMPTY_CENTERED_P_RE.search(detail_html[:match.start()]):
+        return detail_html
+    return (detail_html[:match.start()] + DRAWING_PLACEHOLDER
+            + detail_html[match.start():])
+
+
+def apply_drawing_placeholder(items):
+    """Inject the drawing placeholder into DETAIL_TEXT items, in place.
+
+    Operates on one validated item list (the served fill_plan items);
+    returns the same list for call-chaining. Non-DETAIL_TEXT entries,
+    missing/non-string values and values without a table are untouched.
+    """
+    if not isinstance(items, list):
+        return items
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("field_id") != "DETAIL_TEXT":
+            continue
+        value = entry.get("value")
+        if isinstance(value, str) and value:
+            entry["value"] = inject_drawing_placeholder(value)
+    return items
+
+
 def batch_temp_file():
     """A writable temp path for the batch prompt file.
 
@@ -1794,6 +1852,10 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                                  if isinstance(item, dict) else {}):
                 result["prompt_fingerprint"] = \
                     compose_prompt_fingerprint()
+                # Deterministic owner requirement: the empty centered
+                # drawing placeholder immediately before the size table
+                # (the agent kept dropping it, so it is injected here).
+                apply_drawing_placeholder(brand_items)
             write_json_file(result_path(rid), result)
             outcomes[rid]["ok"] = True
             outcomes[rid]["result_file"] = os.path.basename(result_path(rid))
@@ -1933,6 +1995,9 @@ def revalidate_compose_from_cache(item, profile, category):
             load_brand_dict(BRAND_DICT_PATH))
     except Exception:
         brand_items, brand_attached = report["items"], 0
+    # Same deterministic placeholder as the fresh compose path above:
+    # the revalidated plan serves the table with the drawing slot.
+    apply_drawing_placeholder(brand_items)
     result = {
         "request_id": rid,
         "card_id": payload.get("card_id")
