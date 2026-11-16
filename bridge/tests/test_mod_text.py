@@ -159,9 +159,9 @@ def test_mod_text_filename_sanitized():
 
 def test_compose_fresh_writes_mod_text_file(monkeypatch, tmp_path):
     use_dirs(monkeypatch, tmp_path)
-    rid = "900300-abc"
+    rid = "334386-abc"
     agent_items = {rid: six_items() + [mod_text_item()]}
-    batch = [{"request_id": rid, "payload": snapshot("900300")}]
+    batch = [{"request_id": rid, "payload": snapshot("334386")}]
 
     def runner(_prompt_file):
         return True, json.dumps(agent_items), ""
@@ -247,7 +247,7 @@ def drop_stored_result(request_id, card_id, agent_items):
 
 def test_revalidate_rewrites_mod_text_file(monkeypatch, tmp_path):
     use_dirs(monkeypatch, tmp_path)
-    card_id = "900302"
+    card_id = "334369"
     old_rid = card_id + "-oldhash1234"
     new_rid = card_id + "-newhash5678"
     payload = snapshot(card_id)
@@ -308,3 +308,71 @@ def test_non_compose_mod_text_is_unknown_field(monkeypatch, tmp_path):
     # No docs write for non-compose cards.
     assert not os.path.exists(
         os.path.join(hx.DOCS_DIR, "mod-text-turning-tools.html"))
+
+
+# ---- synthetic guard: test cards never touch owner-facing docs ----
+
+def test_is_synthetic_card_id_boundary():
+    assert hx.is_synthetic_card_id("900300") is True
+    assert hx.is_synthetic_card_id("900000") is True
+    assert hx.is_synthetic_card_id(900101) is True
+    assert hx.is_synthetic_card_id("899999") is False
+    assert hx.is_synthetic_card_id("334386") is False
+    assert hx.is_synthetic_card_id("nocard") is False
+    assert hx.is_synthetic_card_id(None) is False
+    assert hx.is_synthetic_card_id("") is False
+
+
+def test_compose_fresh_synthetic_skips_mod_text_file(monkeypatch, tmp_path,
+                                                     capsys):
+    use_dirs(monkeypatch, tmp_path)
+    rid = "900300-abc"
+    agent_items = {rid: six_items() + [mod_text_item()]}
+    batch = [{"request_id": rid, "payload": snapshot("900300")}]
+
+    def runner(_prompt_file):
+        return True, json.dumps(agent_items), ""
+
+    outcomes = hx.process_batch(batch, {}, runner=runner,
+                                category="turning-tools")
+    assert outcomes[rid]["ok"] is True
+    with open(os.path.join(hx.RESULT_DIR, rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    # Sentinel still stored in raw (revalidate path needs it); the
+    # owner-facing file is untouched for synthetic cards.
+    assert any(entry.get("field_id") == "MOD_TEXT"
+               for entry in result["agent_items_raw"])
+    assert not os.path.exists(
+        os.path.join(hx.DOCS_DIR, "mod-text-turning-tools.html"))
+    assert "skipping mod-text write for synthetic card 900300" in \
+        capsys.readouterr().out
+
+
+def test_revalidate_synthetic_skips_mod_text_file(monkeypatch, tmp_path,
+                                                  capsys):
+    use_dirs(monkeypatch, tmp_path)
+    card_id = "900399"
+    old_rid = card_id + "-oldhash1234"
+    new_rid = card_id + "-newhash5678"
+    payload = snapshot(card_id)
+    payload["owner_source_urls"] = list(URLS)
+    drop_request(old_rid, payload)
+    drop_stored_result(old_rid, card_id, six_items() + [mod_text_item()])
+    drop_request(new_rid, snapshot(card_id,
+                                   compose=True) | {
+        "owner_source_urls": list(URLS)})
+
+    def runner(_prompt_file):
+        raise AssertionError("agent must not run on compose re-send")
+
+    summary = hx.run_once(runner=runner)
+    assert summary["done"] == 1 and summary["invocations"] == 0
+    with open(os.path.join(hx.RESULT_DIR, new_rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    assert result["agent_items_raw"][-1]["field_id"] == "MOD_TEXT"
+    assert not os.path.exists(
+        os.path.join(hx.DOCS_DIR, "mod-text-drills.html"))
+    assert "skipping mod-text write for synthetic card 900399" in \
+        capsys.readouterr().out

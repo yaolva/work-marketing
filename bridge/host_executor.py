@@ -705,7 +705,13 @@ def parent_composer_instruction(catalog_pdf=None):
         "PROP[506] keywords) plus ONE extra MOD_TEXT item (short "
         "modification text, NOT a card field: one <p> paragraph, 7-8 "
         "sentences, per-modification angle, no brand/sizes/material/META "
-        "trailer; size as the first table row's WxL). Locked fields "
+        "trailer; size as the first table row's WxL; its FIRST sentence "
+        "MUST name the series designation taken from the card NAME "
+        "(e.g. «Серия SVUCL объединяет…» style); NO stray Latin/English "
+        "words inside Russian text — designation codes (SVUCL, SVJCR…), "
+        "dimension patterns (16х180), standards (ISO 1832, ГОСТ 19042-80) "
+        "and units are allowed, random English words (e.g. «nothing»/ "
+        "«positive») are banned). Locked fields "
         "(NAME, article, search/code, barcode, external code) are NEVER "
         "proposed.",
         ("source_url for table values = the manufacturer page the row "
@@ -2030,6 +2036,25 @@ def mod_text_filename(category):
     return "mod-text-%s.html" % safe
 
 
+# Synthetic test cards (Stage-4 convention 900101-900103, later 900300)
+# must never overwrite the owner-facing mod-text artifact. Threshold is
+# env-overridable, never hardcoded inline at the call sites.
+SYNTHETIC_CARD_ID_MIN = int(os.environ.get("PIPELINE_SYNTHETIC_CARD_MIN",
+                                           "900000"))
+
+
+def is_synthetic_card_id(card_id):
+    """True when card_id is a synthetic test card (integer >= threshold).
+
+    Non-numeric ids (e.g. "nocard") are real by definition here and
+    return False; unparseable input never raises.
+    """
+    try:
+        return int(str(card_id).strip()) >= SYNTHETIC_CARD_ID_MIN
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
 def extract_mod_text(raw_items):
     """Split the MOD_TEXT sentinel off the agent items (non-mutating).
 
@@ -2343,7 +2368,14 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                                            _pp_name)
             write_json_file(result_path(rid), result)
             if mod_text_value:
-                write_mod_text_file(category or CATEGORY, mod_text_value)
+                _mod_card_id = item.get("payload", {}).get("card_id") \
+                    if isinstance(item, dict) and \
+                    isinstance(item.get("payload"), dict) else None
+                if is_synthetic_card_id(_mod_card_id):
+                    print("executor: skipping mod-text write for "
+                          "synthetic card %s" % (_mod_card_id,), flush=True)
+                else:
+                    write_mod_text_file(category or CATEGORY, mod_text_value)
             # PHOTOS post-compose stage (a separate stage, not a change
             # to the compose agent's job — the prompt above is
             # untouched): ready-to-paste product photos for this fresh
@@ -2529,7 +2561,13 @@ def revalidate_compose_from_cache(item, profile, category):
     }
     write_json_file(result_path(rid), result)
     if mod_text_value:
-        write_mod_text_file(category or CATEGORY, mod_text_value)
+        _mod_card_id = payload.get("card_id") \
+            if isinstance(payload, dict) else None
+        if is_synthetic_card_id(_mod_card_id):
+            print("executor: skipping mod-text write for synthetic card %s"
+                  % (_mod_card_id,), flush=True)
+        else:
+            write_mod_text_file(category or CATEGORY, mod_text_value)
     prior = read_status(rid)
     try:
         attempts = int(prior.get("attempts", 0))

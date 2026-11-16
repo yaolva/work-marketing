@@ -225,7 +225,13 @@ Method:
   the series; NO «купить в Москве» and NO phone numbers (that
   trailer is META only). The size is written as the FIRST series row's
   «WхL» (first table row: designation last token / Ød / L — e.g.
-  «10х125 мм»). Plain Russian retail style.
+  «10х125 мм»). Plain Russian retail style. Its FIRST sentence MUST
+  name the series designation taken from the card NAME (e.g.
+  «Серия SVUCL объединяет…» style). NO stray Latin/English words
+  inside Russian text — designation codes (SVUCL, SVJCR…),
+  dimension patterns (16х180), standards (ISO 1832, ГОСТ 19042-80)
+  and units are allowed, random English words (e.g. «nothing»/
+  «positive») are banned.
   For META/keyword fields the product family name comes from the parent
   NAME context in the batch. source_url for table values = the
   manufacturer page the row came from; the catalog PDF path may be cited
