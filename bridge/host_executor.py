@@ -73,6 +73,15 @@ except ImportError:  # same fallback as above
                              is_code_like, normalize_code,
                              parse_html_tables, pick_largest_table)
 
+try:
+    from photos import process_compose_photos as _photos_process
+except ImportError:  # same fallback as above
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from photos import process_compose_photos as _photos_process
+    except ImportError:  # stale checkout without photos.py: stage disabled
+        _photos_process = None
+
 # ---- Configurable values: env var or named constant, never hardcoded ----
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -2171,6 +2180,43 @@ def prepare_compose_attachments(batch):
     return manifests
 
 
+def run_photos_stage(request_id, payload, category, manifest):
+    """PHOTOS post-compose stage for one fresh compose card (fail-open).
+
+    Produces ready-to-paste product photos under
+    docs/photos/<card_id>/ (trimmed, tip rotated top-left) from the
+    already-downloaded images + saved page HTMLs in the compose work
+    dir. Any stage error only logs a WARNING — the compose result is
+    already written and stays ok. Returns the photos summary dict.
+    """
+    card_id = payload.get("card_id") if isinstance(payload, dict) else None
+    if _photos_process is None:
+        print("executor: WARNING photos stage unavailable "
+              "(photos module missing)", flush=True)
+        return {"status": "unavailable", "card_id": card_id, "note":
+                "photos module missing"}
+    try:
+        summary = _photos_process(
+            card_id, manifest, DOCS_DIR, category,
+            fetch_fn=fetch_url_bytes,
+            extract_fn=extract_content_image_urls,
+            ext_fn=image_extension)
+    except Exception as exc:
+        print("executor: WARNING photos stage failed for %s: %s: %s "
+              "(compose result kept)"
+              % (request_id, type(exc).__name__, exc), flush=True)
+        return {"status": "error", "card_id": card_id,
+                "note": "%s: %s" % (type(exc).__name__, exc)}
+    status = summary.get("status")
+    if status in ("ok", "skipped", "no-images"):
+        print("executor: photos %s for %s (%s)"
+              % (status, request_id, summary.get("note", "")), flush=True)
+    else:
+        print("executor: WARNING photos stage %s for %s: %s"
+              % (status, request_id, summary.get("note", "")), flush=True)
+    return summary
+
+
 def process_batch(batch, profile, runner=default_runner, category=None):
     """Run one batch; return per-request outcomes.
 
@@ -2298,6 +2344,24 @@ def process_batch(batch, profile, runner=default_runner, category=None):
             write_json_file(result_path(rid), result)
             if mod_text_value:
                 write_mod_text_file(category or CATEGORY, mod_text_value)
+            # PHOTOS post-compose stage (a separate stage, not a change
+            # to the compose agent's job — the prompt above is
+            # untouched): ready-to-paste product photos for this fresh
+            # compose, built BEFORE the work-dir cleanup below.
+            # Fail-open (belt and suspenders: run_photos_stage catches
+            # internally, and this call is wrapped too): any stage error
+            # only warns; the compose result above is already written
+            # and stays ok.
+            if is_compose_parent(item.get("payload")
+                                 if isinstance(item, dict) else {}):
+                try:
+                    run_photos_stage(rid, item.get("payload"),
+                                     category or CATEGORY,
+                                     attachments.get(rid))
+                except Exception as exc:
+                    print("executor: WARNING photos stage failed for %s: "
+                          "%s: %s (compose result kept)"
+                          % (rid, type(exc).__name__, exc), flush=True)
             outcomes[rid]["ok"] = True
             outcomes[rid]["result_file"] = os.path.basename(result_path(rid))
     finally:

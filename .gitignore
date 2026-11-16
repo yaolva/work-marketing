@@ -18,6 +18,7 @@ knowledge/bootstrap/
 knowledge/pipeline/requests/*.json
 knowledge/pipeline/results/
 knowledge/pipeline/status/
+knowledge/pipeline/series/
 
 # Stage 4 live-run admin preview: generated local artifact, carries live
 # public source URLs (no secrets) but is regenerable via
@@ -42,3 +43,13 @@ __pycache__/
 *.pyc
 
 .pipeline-executor.log
+
+# PHOTOS stage runtime output: per-card processed photos + originals +
+# manifests under docs/photos/<card_id>/ (regenerable from compose work
+# dirs + vision verdicts) — never commit.
+docs/photos/
+
+# watermark tooling: supplier photos stay local, never committed
+imgtools/samples/
+imgtools/run/
+*:Zone.Identifier
