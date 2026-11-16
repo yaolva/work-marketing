@@ -226,6 +226,230 @@ def test_classify_images_raises_on_garbage():
         photos.classify_images(["/work/ph_0_0.png"], runner=runner)
 
 
+# ---- pale-tint trim (min-RGB semantics) ----
+
+def test_trim_pale_yellow_survives_as_foreground():
+    """(255,255,220) pale yellow: min-RGB 220 < 240 -> foreground per spec.
+
+    Regression: luminance thresholding read L(~251) as background and
+    trimmed light-coloured tool edges away.
+    """
+    img = PIL_Image.new("RGB", (100, 100), (255, 255, 255))
+    PIL_Draw.Draw(img).rectangle([20, 20, 79, 79], fill=(255, 255, 220))
+    box = photos.foreground_bbox(img)
+    assert box is not None
+    assert box[0] <= 20 and box[1] <= 20
+    assert box[2] >= 80 and box[3] >= 80
+    out, _note = photos.trim_with_margin(img)
+    assert out.size[0] < 100 and out.size[1] < 100  # actually trimmed
+
+
+# ---- multi-run reuse (Bug A / Bug B regression pins) ----
+
+def run_photos_round(tmp_path, monkeypatch, docs, tag, url_bytes,
+                     classify_fn, card_id="900400"):
+    """One photos stage run with its own work dir but a SHARED docs dir."""
+    work_dir = os.path.join(str(tmp_path), "work_%s" % tag)
+    os.makedirs(work_dir)
+    html_path, _urls = write_page(work_dir, 0, list(url_bytes))
+    stub_env(monkeypatch, url_bytes)
+    manifest = {"request_id": "rid", "work_dir": work_dir,
+                "pages": [{"idx": 0, "url": "https://maker.example/p0",
+                           "html_file": html_path, "digest_file": None,
+                           "image_files": []}],
+                "unique_images": []}
+    return photos.process_compose_photos(
+        card_id, manifest, docs, "turning-tools",
+        fetch_fn=hx.fetch_url_bytes,
+        extract_fn=hx.extract_content_image_urls,
+        ext_fn=hx.image_extension, classify_fn=classify_fn)
+
+
+def classify_by_content(photo_digest, shot_digest, corner="top-left"):
+    """Vision stub routing by image bytes (stable across re-runs)."""
+    def classify(paths):
+        out = {}
+        for path in paths:
+            with open(path, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+            base = os.path.basename(path)
+            if digest == shot_digest:
+                out[base] = verdict("catalog-screenshot", None, base)
+            else:
+                assert digest == photo_digest, digest
+                out[base] = verdict("product-photo", corner, base)
+        return out
+    return classify
+
+
+def manifest_by_hash(card_dir):
+    with open(os.path.join(card_dir, "photos_manifest.json"),
+              encoding="utf-8") as f:
+        manifest = json.load(f)
+    return {entry["content_hash"]: entry for entry in manifest["images"]}
+
+
+def test_reused_screenshot_stays_excluded_across_runs(tmp_path,
+                                                      monkeypatch):
+    """Bug A: a confidently excluded screenshot is NOT re-included when
+    a sibling image changes (stays out without re-vision)."""
+    product = png_bytes(make_image((300, 300), (80, 80, 220, 220)))
+    shot = png_bytes(make_image((300, 200), (10, 10, 290, 190)))
+    shot_digest = hashlib.sha256(shot).hexdigest()
+    photo_digest = hashlib.sha256(product).hexdigest()
+    docs = os.path.join(str(tmp_path), "docs")
+    seen = []
+
+    def classify(paths):
+        seen.append(sorted(os.path.basename(p) for p in paths))
+        return classify_by_content(photo_digest, shot_digest)(paths)
+
+    url_a = "https://maker.example/img0_0.png"
+    url_b = "https://maker.example/img0_1.png"
+    one = run_photos_round(tmp_path, monkeypatch, docs, "r1",
+                           {url_a: product, url_b: shot}, classify)
+    assert one["status"] == "ok"
+    assert one["outputs"] == ["01.jpg"]
+    card_dir = os.path.join(docs, "photos", "900400")
+    assert not os.path.isfile(os.path.join(card_dir, "02.jpg"))
+
+    changed = png_bytes(make_image((300, 300), (90, 90, 210, 210)))
+    changed_digest = hashlib.sha256(changed).hexdigest()
+
+    def classify2(paths):
+        seen.append(sorted(os.path.basename(p) for p in paths))
+        return classify_by_content(changed_digest, shot_digest)(paths)
+
+    two = run_photos_round(tmp_path, monkeypatch, docs, "r2",
+                           {url_a: changed, url_b: shot}, classify2)
+    assert two["status"] == "ok"
+    assert two["outputs"] == ["01.jpg"]
+    assert not os.path.isfile(os.path.join(card_dir, "02.jpg"))
+    assert len(seen) == 2 and len(seen[1]) == 1  # screenshot not re-sent
+    by_hash = manifest_by_hash(card_dir)
+    shot_entry = by_hash[shot_digest]
+    assert shot_entry["kind"] == "catalog-screenshot"
+    assert shot_entry["output_file"] is None
+    assert shot_entry["verdict_status"] == "confident"
+    assert "excluded" in shot_entry["note"]
+
+
+def test_uncertain_fallback_persists_when_vision_still_down(tmp_path,
+                                                            monkeypatch):
+    """Bug B1: with vision still down, the previous fallback output is
+    KEPT (bytes reused), the note stays honest, the file must not vanish."""
+    first = png_bytes(make_image((300, 300), (80, 80, 220, 220)))
+    shot = png_bytes(make_image((300, 200), (10, 10, 290, 190)))
+    shot_digest = hashlib.sha256(shot).hexdigest()
+    docs = os.path.join(str(tmp_path), "docs")
+    card_dir = os.path.join(docs, "photos", "900400")
+    url_a = "https://maker.example/img0_0.png"
+    url_b = "https://maker.example/img0_1.png"
+
+    def boom(_paths):
+        raise RuntimeError("model endpoint down")
+
+    one = run_photos_round(tmp_path, monkeypatch, docs, "r1",
+                           {url_a: first, url_b: shot}, boom)
+    assert one["status"] == "ok"
+    assert one["outputs"] == ["01.jpg", "02.jpg"]
+    old_second = open(os.path.join(card_dir, "02.jpg"), "rb").read()
+
+    changed = png_bytes(make_image((300, 300), (90, 90, 210, 210)))
+    two = run_photos_round(tmp_path, monkeypatch, docs, "r2",
+                           {url_a: shot, url_b: changed}, boom)
+    assert two["status"] == "ok"
+    assert two["outputs"] == ["01.jpg", "02.jpg"]
+    # The kept fallback moved 02.jpg -> 01.jpg with identical bytes.
+    assert open(os.path.join(card_dir, "01.jpg"), "rb").read() == old_second
+    by_hash = manifest_by_hash(card_dir)
+    kept = by_hash[shot_digest]
+    assert kept["output_file"] == "01.jpg"
+    assert kept["verdict_status"] == "uncertain"
+    assert "uncertain" in kept["note"]
+    assert "unrotated" in kept["note"]
+    assert kept["rotation_deg_ccw"] == 0
+
+
+def test_uncertain_fallback_removed_with_note_on_recovery(tmp_path,
+                                                          monkeypatch):
+    """Bug B2: vision recovers and confidently says screenshot -> the
+    previously delivered fallback is removed WITH an explicit note."""
+    first = png_bytes(make_image((300, 300), (80, 80, 220, 220)))
+    shot = png_bytes(make_image((300, 200), (10, 10, 290, 190)))
+    shot_digest = hashlib.sha256(shot).hexdigest()
+    docs = os.path.join(str(tmp_path), "docs")
+    card_dir = os.path.join(docs, "photos", "900400")
+    url_a = "https://maker.example/img0_0.png"
+    url_b = "https://maker.example/img0_1.png"
+
+    def boom(_paths):
+        raise RuntimeError("model endpoint down")
+
+    one = run_photos_round(tmp_path, monkeypatch, docs, "r1",
+                           {url_a: first, url_b: shot}, boom)
+    assert one["outputs"] == ["01.jpg", "02.jpg"]
+
+    changed = png_bytes(make_image((300, 300), (90, 90, 210, 210)))
+    healthy = classify_by_content(hashlib.sha256(changed).hexdigest(),
+                                  shot_digest)
+    two = run_photos_round(tmp_path, monkeypatch, docs, "r2",
+                           {url_a: changed, url_b: shot}, healthy)
+    assert two["status"] == "ok"
+    assert two["outputs"] == ["01.jpg"]
+    assert not os.path.isfile(os.path.join(card_dir, "02.jpg"))
+    by_hash = manifest_by_hash(card_dir)
+    removed = by_hash[shot_digest]
+    assert removed["output_file"] is None
+    assert removed["verdict_status"] == "confident"
+    assert "removed" in removed["note"]
+    assert "02.jpg" in removed["note"]
+    assert "uncertain fallback" in removed["note"]
+
+
+def test_uncertain_fallback_promoted_to_confident(tmp_path, monkeypatch):
+    """Bug B complement: vision recovers with product-photo -> the old
+    fallback is promoted through the normal confident path (rotated)."""
+    first = png_bytes(make_image((300, 300), (80, 80, 220, 220)))
+    tool = png_bytes(make_image((300, 300), (60, 60, 200, 200)))
+    tool_digest = hashlib.sha256(tool).hexdigest()
+    docs = os.path.join(str(tmp_path), "docs")
+    card_dir = os.path.join(docs, "photos", "900400")
+    url_a = "https://maker.example/img0_0.png"
+    url_b = "https://maker.example/img0_1.png"
+
+    def boom(_paths):
+        raise RuntimeError("model endpoint down")
+
+    one = run_photos_round(tmp_path, monkeypatch, docs, "r1",
+                           {url_a: first, url_b: tool}, boom)
+    assert one["outputs"] == ["01.jpg", "02.jpg"]
+
+    changed = png_bytes(make_image((300, 300), (90, 90, 210, 210)))
+
+    def route(paths):
+        out = {}
+        for path in paths:
+            with open(path, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+            base = os.path.basename(path)
+            if digest == tool_digest:
+                out[base] = verdict("product-photo", "top-right", base)
+            else:
+                out[base] = verdict("product-photo", "top-left", base)
+        return out
+
+    two = run_photos_round(tmp_path, monkeypatch, docs, "r2",
+                           {url_a: changed, url_b: tool}, route)
+    assert two["status"] == "ok"
+    assert two["outputs"] == ["01.jpg", "02.jpg"]
+    by_hash = manifest_by_hash(card_dir)
+    promoted = by_hash[tool_digest]
+    assert promoted["output_file"] is not None
+    assert promoted["verdict_status"] == "confident"
+    assert promoted["rotation_deg_ccw"] == 90
+
+
 # ---- full stage: exclusion, fallback, idempotence ----
 
 def run_stage(tmp_path, monkeypatch, url_bytes, classify_fn,

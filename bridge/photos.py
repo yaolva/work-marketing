@@ -29,7 +29,8 @@ Per fresh compose card:
      the trimmed UNROTATED image, marked honestly in the manifest;
   5. originals/ keeps the untouched downloads; photos_manifest.json
      records per-image provenance (source page URL, original file,
-     verdicts, rotation applied or the reason it was not).
+     verdicts + verdict_status confident|uncertain, rotation applied
+     or the reason it was not).
 
 All limits are named constants overridable by env vars (PIPELINE_PHOTOS_*
 namespace) — nothing configurable is hardcoded inline.
@@ -49,8 +50,10 @@ import tempfile
 
 try:
     from PIL import Image
+    from PIL import ImageChops
 except ImportError:  # runtime-degraded: stage reports unavailable
     Image = None
+    ImageChops = None
 
 
 # ---- Configurable values: env var or named constant, never hardcoded ----
@@ -249,15 +252,20 @@ def foreground_bbox(img, white_threshold=None):
     """Bounding box of non-background pixels, or None when all-white.
 
     Background = every channel >= white_threshold (near-white supplier
-    photos). Operates on a luminance copy; the returned box is in the
-    image's own coordinates (Pillow getbbox semantics, possibly None).
+    photos), i.e. per-pixel min(R, G, B) >= threshold — a min-RGB test,
+    NOT luminance. Pale tints such as (255, 255, 220) have min-RGB 220
+    (foreground) even though their luminance (~251) would read as
+    background, so luminance-thresholding would eat light-coloured
+    tool edges. Returns the box in the image's own coordinates
+    (Pillow getbbox semantics, possibly None).
     """
     if img is None:
         return None
     threshold = (white_threshold if white_threshold is not None
                  else PHOTOS_WHITE_THRESHOLD)
-    gray = img.convert("L")
-    mask = gray.point(lambda v: 0 if v >= threshold else 255)
+    red, green, blue = img.convert("RGB").split()
+    min_channel = ImageChops.darker(ImageChops.darker(red, green), blue)
+    mask = min_channel.point(lambda v: 0 if v >= threshold else 255)
     return mask.getbbox()
 
 
@@ -348,6 +356,40 @@ def load_previous_manifest(card_dir):
                 os.path.join(card_dir, original)):
             complete = False
     return entries, complete
+
+
+def _stored_verdict(old):
+    """Reusable stored verdict from a previous manifest entry, or None.
+
+    The stored verdict is consulted regardless of whether the old entry
+    produced an output file (confident exclusions have none) — this is
+    what keeps screenshots excluded and fallbacks honest across partial
+    reprocesses. Entries without a verdict kind (decode-error rows, kind
+    None) yield None. Manifests written before verdict_status existed
+    are inferred: an old included non-photo output was necessarily an
+    uncertain fallback; anything else with a known kind counts as
+    confident.
+    """
+    if not isinstance(old, dict):
+        return None
+    if old.get("kind") not in PHOTO_KINDS:
+        return None
+    status = old.get("verdict_status")
+    if status not in ("confident", "uncertain"):
+        note = str(old.get("note") or "")
+        uncertain_markers = ("uncertain", "no vision verdict",
+                             "vision failed", "unknown kind",
+                             "unknown tip_corner", "non-object")
+        if old.get("output_file") and (
+                old.get("kind") != "product-photo"
+                or any(marker in note for marker in uncertain_markers)):
+            status = "uncertain"
+        else:
+            status = "confident"
+    return {"file": "", "kind": old.get("kind"),
+            "tip_corner": old.get("tip_corner"),
+            "uncertain": status != "confident",
+            "note": str(old.get("note") or "")}
 
 
 def open_image_bytes(data):
@@ -524,13 +566,16 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
                             % (type(exc).__name__, exc)})
             continue
         trimmed.append({"img": out, "note": note})
-    # Vision for new/changed decodable images only (stored verdicts for
-    # hashes already in the previous manifest are reused, not re-run).
+    # Vision for new/changed decodable images AND previously-uncertain
+    # ones (an uncertain fallback is re-sent so a recovered vision pass
+    # can supersede it); stored confident verdicts are reused, not re-run.
     classify = classify_fn or classify_images
     need_vision = []
     for item, slot in zip(deduped, trimmed):
-        if "img" in slot and item["content_hash"] not in previous:
-            need_vision.append(item["file"])
+        if "img" in slot:
+            stored = _stored_verdict(previous.get(item["content_hash"]))
+            if stored is None or stored.get("uncertain"):
+                need_vision.append(item["file"])
     fresh_verdicts = {}
     vision_note = ""
     if need_vision:
@@ -549,21 +594,44 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
                  + os.path.basename(item["file"]),
                  "content_hash": item["content_hash"],
                  "kind": None, "tip_corner": None,
+                 "verdict_status": None,
                  "rotation_deg_ccw": 0, "output_file": None, "note": ""}
         if "error" in slot:
             entry["note"] = slot["error"]
             entries.append(entry)
             continue
         old = previous.get(item["content_hash"])
-        if old is not None and old.get("output_file"):
-            verdict = {"file": os.path.basename(item["file"]),
-                       "kind": old.get("kind"),
-                       "tip_corner": old.get("tip_corner"),
-                       "uncertain": False, "note": ""}
+        stored = _stored_verdict(old)
+        base = os.path.basename(item["file"])
+        fresh = fresh_verdicts.get(base)
+        reused = False
+        keep_bytes_from = None
+        removed_fallback = None
+        if stored is not None and stored.get("uncertain"):
+            if fresh is not None and not fresh.get("uncertain"):
+                # Vision recovered: the confident verdict supersedes the
+                # previous uncertain fallback (promotion or removal below).
+                verdict = fresh
+                if old.get("output_file"):
+                    removed_fallback = old["output_file"]
+            else:
+                # Vision still down/failed (or still uncertain): keep the
+                # previous fallback output, staying honest about it — the
+                # delivered file must NOT silently vanish.
+                verdict = dict(stored)
+                if fresh is not None and fresh.get("note"):
+                    verdict["note"] = ((verdict.get("note") or "")
+                                       + "; this run: " + fresh["note"])
+                reused = True
+                keep_bytes_from = old.get("output_file")
+        elif stored is not None:
+            # Confident verdict reused regardless of output_file presence
+            # (excluded screenshots/other have none) — never re-sent to
+            # vision, never re-numbered into the photos folder.
+            verdict = stored
             reused = True
         else:
-            base = os.path.basename(item["file"])
-            verdict = (fresh_verdicts.get(base)
+            verdict = (fresh
                        or {"file": base, "kind": "other",
                            "tip_corner": None, "uncertain": True,
                            "note": ("no vision verdict for image"
@@ -573,15 +641,31 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
         entry["kind"] = verdict.get("kind")
         entry["tip_corner"] = verdict.get("tip_corner")
         if verdict.get("uncertain"):
-            entry["note"] = ("reused verdict; " if reused else "") + \
-                (verdict.get("note") or "uncertain verdict")
+            entry["verdict_status"] = "uncertain"
+            if reused:
+                entry["note"] = (
+                    "kept previous uncertain fallback"
+                    + (" (%s)" % keep_bytes_from if keep_bytes_from else "")
+                    + ": " + (verdict.get("note") or "uncertain verdict")
+                    + " [trimmed, unrotated, not re-guessed]")
+            else:
+                entry["note"] = (verdict.get("note") or "uncertain verdict")
             entry["_img"] = slot["img"]  # trimmed, UNROTATED fallback
-            entry["_reused_bytes_from"] = (
-                old.get("output_file") if reused else None)
+            entry["_reused_bytes_from"] = keep_bytes_from
         elif entry["kind"] != "product-photo":
-            entry["note"] = ("excluded: kind %r "
-                             "(table-reading only)" % (entry["kind"],))
+            entry["verdict_status"] = "confident"
+            if removed_fallback:
+                entry["note"] = (
+                    "removed previous %s: now confidently classified %r "
+                    "(table-reading only); previous run was uncertain "
+                    "fallback" % (removed_fallback, entry["kind"]))
+            else:
+                entry["note"] = ("excluded: kind %r "
+                                 "(table-reading only)" % (entry["kind"],))
+            if reused:
+                entry["note"] = "reused previous verdict; " + entry["note"]
         else:
+            entry["verdict_status"] = "confident"
             corner = verdict.get("tip_corner")
             if corner in TIP_CORNERS and corner != "top-left":
                 degrees = ROTATION_CCW_FOR_TIP[corner]
@@ -602,8 +686,8 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
                 trim_note = slot.get("note") or ""
                 if corner == "top-left":
                     entry["note"] = ("no rotation (tip already top-left)"
-                                     + ("; " + trim_note if trim_note
-                                        else ""))
+                                      + ("; " + trim_note if trim_note
+                                         else ""))
                 else:
                     entry["note"] = ("no rotation (%s)"
                                      % (verdict.get("note")
@@ -623,7 +707,8 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
                 except Exception as exc:
                     entry["note"] = ("reused verdict, re-rotate failed "
                                      "(%s)" % exc)
-        if reused and old.get("output_file"):
+        if (reused and entry.get("verdict_status") == "confident"
+                and old.get("output_file")):
             entry["_reused_bytes_from"] = old["output_file"]
             if not entry["note"].startswith("reused"):
                 entry["note"] = ("reused previous verdict; "
