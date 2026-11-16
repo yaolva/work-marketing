@@ -13,7 +13,10 @@ Per fresh compose card:
      pages, reusing work-dir files when the bytes match;
   2. idempotence: when the content-hash set equals the one stored in
      docs/photos/<card_id>/photos_manifest.json (and all outputs are
-     present) the folder is left intact ("skipped"); otherwise only
+     present) the folder is left intact ("skipped") — UNLESS the stored
+     manifest predates verdict_status or holds uncertain fallbacks,
+     in which case the run upgrades once (re-sends what needs vision,
+     rewrites the manifest WITH verdict_status); otherwise only
      new/changed hashes go through vision+processing while stored
      verdicts are reused for unchanged ones;
   3. ONE vision pass through the existing host `opencode run` mechanism
@@ -326,10 +329,13 @@ def load_previous_manifest(card_dir):
 
     Returns (entries, complete): entries maps sha256 -> stored entry for
     every parseable row; complete is True only when every stored included
-    entry still has its output file AND every stored original file on
+    entry still has its output file AND every stored original file is on
     disk. Callers skip only on complete + equal hash sets, but reuse
     individual stored verdicts whenever present (the write phase falls
     back to re-encoding when an old output file is gone).
+    Source-vanished removal notices (source_vanished rows, F10) are kept
+    in the map for dedupe but ignored by the completeness check — they
+    describe images that are gone, so they have no files to verify.
     """
     path = os.path.join(card_dir, "photos_manifest.json")
     try:
@@ -347,6 +353,8 @@ def load_previous_manifest(card_dir):
         entries[entry["content_hash"]] = entry
     complete = True
     for entry in entries.values():
+        if entry.get("source_vanished"):
+            continue
         output = entry.get("output_file")
         if output and not os.path.isfile(os.path.join(card_dir, output)):
             complete = False
@@ -356,6 +364,27 @@ def load_previous_manifest(card_dir):
                 os.path.join(card_dir, original)):
             complete = False
     return entries, complete
+
+
+def _previous_needs_upgrade(previous):
+    """True when the stored manifest must NOT satisfy the confident-skip.
+
+    A manifest predates verdict_status (F11 upgrade path) when any live
+    row lacks verdict_status, or when any live row is a previously
+    uncertain fallback: the confident-skip must not fire — the run
+    re-fetches the pages via the stored URLs, re-sends what needs
+    vision (so a recovered vision pass can supersede old fallbacks),
+    and rewrites the manifest WITH verdict_status. Removal notices
+    (source_vanished rows) are ignored.
+    """
+    for old in previous.values():
+        if not isinstance(old, dict) or old.get("source_vanished"):
+            continue
+        if old.get("verdict_status") not in ("confident", "uncertain"):
+            return True
+        if old.get("verdict_status") == "uncertain":
+            return True
+    return False
 
 
 def _stored_verdict(old):
@@ -535,10 +564,17 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
         return summary
     # Idempotence: unchanged hash set + previous outputs present -> skip,
     # folder left intact. Otherwise only new/changed hashes are processed
-    # (stored verdicts reused for the rest).
+    # (stored verdicts reused for the rest). The skip ALSO requires no
+    # upgrade: a manifest predating verdict_status (or holding uncertain
+    # fallbacks) re-runs once so vision can supersede old fallbacks and
+    # the manifest is rewritten WITH verdict_status (F11).
     previous, complete = load_previous_manifest(card_dir)
     current_hashes = {item["content_hash"] for item in deduped}
-    if complete and set(previous) == current_hashes:
+    live_previous = {h for h, e in previous.items()
+                     if not (isinstance(e, dict)
+                             and e.get("source_vanished"))}
+    if (complete and live_previous == current_hashes
+            and not _previous_needs_upgrade(previous)):
         summary["status"] = "skipped"
         summary["note"] = ("unchanged %d image(s), folder left intact"
                            % len(current_hashes))
@@ -714,6 +750,35 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
                 entry["note"] = ("reused previous verdict; "
                                  + entry["note"]).strip("; ")
         entries.append(entry)
+    # F10 provenance: a previously-delivered output whose source image
+    # is no longer present on the pages must NOT vanish silently when
+    # the stale-file sweep below deletes its numbered file — record an
+    # explicit removal entry (content hash + old filename + reason).
+    # Already-recorded notices (source_vanished) are never re-added.
+    for old_hash, old in previous.items():
+        if not isinstance(old, dict) or old.get("source_vanished"):
+            continue
+        if old_hash not in current_hashes and old.get("output_file"):
+            stored_old = _stored_verdict(old)
+            if stored_old is None or stored_old.get("uncertain"):
+                old_status = "uncertain"
+            else:
+                old_status = "confident"
+            entries.append({
+                "source_page_url": old.get("source_page_url") or "",
+                "source_image_url": old.get("source_image_url") or "",
+                "original_file": None,
+                "content_hash": old_hash,
+                "kind": old.get("kind"),
+                "tip_corner": old.get("tip_corner"),
+                "verdict_status": old_status,
+                "rotation_deg_ccw": 0,
+                "output_file": None,
+                "source_vanished": True,
+                "note": ("removed: source image no longer present on "
+                         "the pages (previous output %s; was kind %r)"
+                         % (old.get("output_file"), old.get("kind"))),
+            })
     # Write outputs: fresh 01.jpg... numbering, originals copies, manifest.
     try:
         os.makedirs(os.path.join(card_dir, "originals"), exist_ok=True)
@@ -825,10 +890,23 @@ def process_compose_photos(card_id, manifest, docs_dir=None, category=None,
         summary["note"] = "manifest unwritable: %s" % exc
         return summary
     summary["status"] = "ok"
-    summary["note"] = ("%d product photo(s), %d excluded/skipped "
+    # F9 honesty: numbered outputs mix confident product photos and
+    # uncertain fallbacks — the log line must NOT label every output a
+    # product photo. The manifest stays the detailed source of truth.
+    confident_photos = sum(
+        1 for e in entries
+        if e.get("output_file") and e.get("kind") == "product-photo"
+        and e.get("verdict_status") == "confident")
+    uncertain_fallbacks = sum(
+        1 for e in entries
+        if e.get("output_file")
+        and e.get("verdict_status") == "uncertain")
+    skipped = len(entries) - confident_photos - uncertain_fallbacks
+    summary["note"] = ("%d product photo(s), %d kept as uncertain "
+                       "fallback, %d excluded/skipped "
                        "of %d unique image(s)"
-                       % (counter,
-                          len(entries) - counter, len(entries)))
+                       % (confident_photos, uncertain_fallbacks,
+                          skipped, len(entries)))
     summary["outputs"] = [e["output_file"] for e in entries
                           if e.get("output_file")]
     summary["manifest_path"] = manifest_path

@@ -771,3 +771,196 @@ def test_cache_resend_does_not_touch_photos(tmp_path, monkeypatch):
     monkeypatch.setattr(hx, "run_photos_stage", boom)
     summary = hx.run_once(runner=runner)
     assert summary["done"] == 1 and summary["invocations"] == 0
+
+
+# ---- round-3 review fixes: F9 summary honesty, F10 vanished-source
+# provenance, F11 pre-fix manifest upgrade ----
+
+def test_summary_counts_uncertain_fallbacks_separately(tmp_path,
+                                                       monkeypatch):
+    """F9: both images uncertain (vision down) -> the summary/log line
+    must NOT label the numbered fallbacks as product photos."""
+    first = png_bytes(make_image((300, 300), (80, 80, 220, 220)))
+    second = png_bytes(make_image((300, 300), (60, 60, 200, 200)))
+
+    def boom(_paths):
+        raise RuntimeError("model endpoint down")
+
+    summary, _docs = run_stage(tmp_path, monkeypatch,
+                               {"https://maker.example/img0_0.png": first,
+                                "https://maker.example/img0_1.png": second},
+                               boom)
+    assert summary["status"] == "ok"
+    assert summary["outputs"] == ["01.jpg", "02.jpg"]
+    assert "0 product photo(s)" in summary["note"]
+    assert "2 kept as uncertain fallback" in summary["note"]
+
+
+def test_vanished_source_leaves_removal_entry(tmp_path, monkeypatch):
+    """F10: r1 delivers 01+02; r2 serves only one image -> the sweep
+    deletes the vanished output but the manifest keeps an explicit
+    removal entry (hash + old filename + reason)."""
+    first = png_bytes(make_image((300, 300), (80, 80, 220, 220)))
+    second = png_bytes(make_image((300, 300), (60, 60, 200, 200)))
+    first_digest = hashlib.sha256(first).hexdigest()
+    docs = os.path.join(str(tmp_path), "docs")
+    card_dir = os.path.join(docs, "photos", "900400")
+    url_a = "https://maker.example/img0_0.png"
+    url_b = "https://maker.example/img0_1.png"
+
+    def route(paths):
+        return {os.path.basename(p):
+                verdict("product-photo", "top-left",
+                        os.path.basename(p)) for p in paths}
+
+    def run_urls(tag, page_urls, blobs):
+        # NOTE: the shared write_page() helper always renders
+        # img<idx>_<pos>.png URLs, so a shrinking page needs explicit
+        # URLs here (r2 must serve ONLY url_b, not a renamed img0_0).
+        work_dir = os.path.join(str(tmp_path), "work_%s" % tag)
+        os.makedirs(work_dir)
+        html_path = os.path.join(work_dir, "page_0.html")
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write("<html><body>" + "".join(
+                '<img src="%s">' % url for url in page_urls)
+                + "</body></html>")
+        stub_env(monkeypatch, blobs)
+        manifest = {"request_id": "rid", "work_dir": work_dir,
+                    "pages": [{"idx": 0, "url": "https://maker.example/p0",
+                               "html_file": html_path, "digest_file": None,
+                               "image_files": []}],
+                    "unique_images": []}
+        return photos.process_compose_photos(
+            "900400", manifest, docs, "turning-tools",
+            fetch_fn=hx.fetch_url_bytes,
+            extract_fn=hx.extract_content_image_urls,
+            ext_fn=hx.image_extension, classify_fn=route)
+
+    one = run_urls("r1", [url_a, url_b], {url_a: first, url_b: second})
+    assert one["status"] == "ok"
+    assert one["outputs"] == ["01.jpg", "02.jpg"]
+    assert "2 product photo(s)" in one["note"]
+
+    two = run_urls("r2", [url_b], {url_b: second})
+    assert two["status"] == "ok"
+    assert two["outputs"] == ["01.jpg"]
+    assert not os.path.isfile(os.path.join(card_dir, "02.jpg"))
+    by_hash = manifest_by_hash(card_dir)
+    assert first_digest in by_hash
+    removed = by_hash[first_digest]
+    assert removed["output_file"] is None
+    assert removed.get("source_vanished") is True
+    assert "removed: source image no longer present" in removed["note"]
+    assert "01.jpg" in removed["note"]
+
+    # A third identical run stays stable: no duplicate removal entry,
+    # the confident-skip fires (removal notices don't block it).
+    three = run_urls("r3", [url_b], {url_b: second})
+    assert three["status"] == "skipped"
+    by_hash = manifest_by_hash(card_dir)
+    assert len(by_hash) == 2
+    assert by_hash[first_digest].get("source_vanished") is True
+
+
+def write_prefix_manifest(card_dir, rows):
+    """Simulate a manifest written before verdict_status existed."""
+    assert all("verdict_status" not in row for row in rows)
+    with open(os.path.join(card_dir, "photos_manifest.json"), "w",
+              encoding="utf-8") as f:
+        json.dump({"card_id": "900400", "category": "turning-tools",
+                   "produced_at": "2026-11-01T00:00:00+00:00",
+                   "config": {}, "images": rows}, f)
+
+
+def test_prefix_manifest_without_verdict_status_upgrades(tmp_path,
+                                                         monkeypatch):
+    """F11: pre-fix manifest (no verdict_status) + same hashes -> the
+    confident-skip must NOT fire; vision re-runs for the old uncertain
+    fallback and the rewritten manifest carries verdict_status."""
+    product = png_bytes(make_image((300, 300), (80, 80, 220, 220)))
+    shot = png_bytes(make_image((300, 200), (10, 10, 290, 190)))
+    product_digest = hashlib.sha256(product).hexdigest()
+    shot_digest = hashlib.sha256(shot).hexdigest()
+    docs = os.path.join(str(tmp_path), "docs")
+    card_dir = os.path.join(docs, "photos", "900400")
+    os.makedirs(os.path.join(card_dir, "originals"))
+    with open(os.path.join(card_dir, "originals", "img_0_0.png"), "wb") \
+            as f:
+        f.write(product)
+    with open(os.path.join(card_dir, "originals", "img_0_1.png"), "wb") \
+            as f:
+        f.write(shot)
+
+    def pre_fix_trimmed(data):
+        rgb = photos.open_image_bytes(data)
+        out, _note = photos.trim_with_margin(rgb)
+        return out
+
+    pre_fix_trimmed(product).save(os.path.join(card_dir, "01.jpg"),
+                                  "JPEG", quality=88)
+    pre_fix_trimmed(shot).save(os.path.join(card_dir, "02.jpg"),
+                                "JPEG", quality=88)
+    # Old shape: no verdict_status; the 02.jpg row is an old uncertain
+    # fallback (included non-photo output), the shot-free rows below
+    # mirror the real pre-fix folder layout.
+    write_prefix_manifest(card_dir, [
+        {"source_page_url": "https://maker.example/p0",
+         "source_image_url": "https://maker.example/img0_0.png",
+         "original_file": "originals/img_0_0.png",
+         "content_hash": product_digest,
+         "kind": "product-photo", "tip_corner": "top-left",
+         "rotation_deg_ccw": 0, "output_file": "01.jpg",
+         "note": "no rotation (tip already top-left)"},
+        {"source_page_url": "https://maker.example/p0",
+         "source_image_url": "https://maker.example/img0_1.png",
+         "original_file": "originals/img_0_1.png",
+         "content_hash": shot_digest,
+         "kind": "other", "tip_corner": None,
+         "rotation_deg_ccw": 0, "output_file": "02.jpg",
+         "note": "uncertain verdict, kept trimmed unrotated"},
+    ])
+
+    calls = []
+
+    def healthy(paths):
+        calls.append(sorted(os.path.basename(p) for p in paths))
+        out = {}
+        for path in paths:
+            with open(path, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+            base = os.path.basename(path)
+            if digest == shot_digest:
+                out[base] = verdict("catalog-screenshot", None, base)
+            else:
+                out[base] = verdict("product-photo", "top-left", base)
+        return out
+
+    url_bytes = {"https://maker.example/img0_0.png": product,
+                 "https://maker.example/img0_1.png": shot}
+    work_dir = os.path.join(str(tmp_path), "work")
+    os.makedirs(work_dir)
+    html_path, _urls = write_page(work_dir, 0, list(url_bytes))
+    stub_env(monkeypatch, url_bytes)
+    manifest = {"request_id": "rid", "work_dir": work_dir,
+                "pages": [{"idx": 0, "url": "https://maker.example/p0",
+                           "html_file": html_path, "digest_file": None,
+                           "image_files": []}],
+                "unique_images": []}
+    summary = photos.process_compose_photos(
+        "900400", manifest, docs, "turning-tools",
+        fetch_fn=hx.fetch_url_bytes,
+        extract_fn=hx.extract_content_image_urls,
+        ext_fn=hx.image_extension, classify_fn=healthy)
+    # NOT skipped: the upgrade path ran vision for the old fallback.
+    assert summary["status"] == "ok"
+    assert len(calls) == 1
+    assert len(calls[0]) == 1  # only the old fallback re-sent
+    by_hash = manifest_by_hash(card_dir)
+    assert set(by_hash) == {product_digest, shot_digest}
+    for entry in by_hash.values():
+        assert entry["verdict_status"] in ("confident", "uncertain")
+    assert by_hash[product_digest]["verdict_status"] == "confident"
+    assert by_hash[shot_digest]["kind"] == "catalog-screenshot"
+    assert by_hash[shot_digest]["output_file"] is None
+    assert "removed" in by_hash[shot_digest]["note"]
+    assert "02.jpg" in by_hash[shot_digest]["note"]
