@@ -60,15 +60,21 @@ Rules (MAP.md Stage 4):
      missing_source reason (rule 1). Every other rule — select
      options, unknown field, features guards, META guards, keywords
      guards — applies to stamped items unchanged.
-    14. Compose-parent cards (the SNAPSHOT carries owner_compose_parent
-      truthy): the <h2> headings of the category EXEMPLAR are REQUIRED
+    14. Compose cards (the SNAPSHOT carries owner_compose_parent or
+      owner_compose_plain truthy): the <h2> headings of the category
+      EXEMPLAR are REQUIRED
       in a non-empty DETAIL_TEXT value - a value missing any of them is
       a soft flag with reason "compose_missing_sections" and a Russian
       note listing the actually-missing section names (value kept,
       never stripped or dropped). The exemplar HTML rides the
       `exemplar_html` parameter (the validator itself never touches the
       filesystem); without an exemplar the legacy fixed pair
-      (Преимущества, Сферы применения) applies. Companion: rule 10 (no
+      (Преимущества, Сферы применения) applies. Plain-compose cards
+      (owner_compose_plain: neutral products with no series) pass
+      require_table_block=False — the exemplar's sizes <h2>+<table>
+      block is optional there (a plain card carries a sizes table only
+      when its own size data exists in the fetched sources); every
+      other <h2> stays required. Companion: rule 10 (no
       advantages block - the plain-card template) never fires for
       compose snapshots, where the composer prompt REQUIRES the
       exemplar's headings.
@@ -483,14 +489,17 @@ def _spheres_list_has_lowercase(value):
 
 
 def is_compose_snapshot(snapshot):
-    """True when the snapshot payload flags a compose_parent card.
+    """True when the snapshot payload flags a compose card.
 
     The payload IS the snapshot on the validation path (process_batch
-    passes item["payload"]), so the owner_compose_parent toggle rides
-    along directly. Truthy check on purpose: the toggle is owner-set.
+    passes item["payload"]), so the owner compose toggles ride along
+    directly: a parent compose (owner_compose_parent) or a plain compose
+    (owner_compose_plain, neutral product with no series). Truthy check
+    on purpose: the toggles are owner-set.
     """
     return (isinstance(snapshot, dict)
-            and bool(snapshot.get("owner_compose_parent")))
+            and (bool(snapshot.get("owner_compose_parent"))
+                 or bool(snapshot.get("owner_compose_plain"))))
 
 
 def _norm_h2_title(html_fragment):
@@ -530,21 +539,57 @@ def _detail_h2_norms(value):
     return present
 
 
-def _compose_missing_sections(value, exemplar_html=None):
+_TABLE_OPEN_RE = re.compile(r"<table\b", flags=re.IGNORECASE)
+
+
+def _exemplar_table_block_title(exemplar_html):
+    """Title of the exemplar's sizes <h2>+<table> block, or None.
+
+    The sizes block is the LAST <h2> when a <table> follows it in the
+    exemplar HTML (the compose convention: sizes heading, then the
+    family size table). A non-string/h2-less exemplar, or a last <h2>
+    with no table after it (a category whose convention ends in prose),
+    means None — nothing is excludable. Pure string op, never raises.
+    """
+    if not isinstance(exemplar_html, str) or not exemplar_html:
+        return None
+    matches = list(_H2_RE.finditer(exemplar_html))
+    if not matches:
+        return None
+    if not _TABLE_OPEN_RE.search(exemplar_html[matches[-1].end():]):
+        return None
+    display = _WS_RE.sub(
+        " ", _NBSP_RE.sub(" ", _strip_tags(matches[-1].group(1)))).strip()
+    return display or None
+
+
+def _compose_missing_sections(value, exemplar_html=None,
+                              require_table_block=True):
     """Required compose <h2> headings absent from a DETAIL_TEXT value.
 
     Exemplar-driven: when an exemplar HTML string is supplied, the
     required set is the exemplar's own <h2> titles (order-insensitive,
     name-normalized compare); the returned missing names are the
     exemplar's display titles. A supplied-but-h2-less exemplar requires
-    nothing. Without an exemplar, the legacy fixed pair applies
-    (Преимущества, Сферы применения). Heading match is
+    nothing. When require_table_block is False (plain-compose cards:
+    neutral products with no series), the exemplar's LAST sizes
+    <h2>+<table> block is excluded from the required set (a plain card
+    carries a sizes table only when its own size data exists in the
+    fetched sources); all other <h2> sections stay required. Without
+    an exemplar, the legacy fixed pair applies
+    (Преимущества, Сферы применения) — it carries no table block, so
+    the flag changes nothing there. Heading match is
     case-insensitive on the tag-free heading text.
     """
     if exemplar_html:
         required = exemplar_section_titles(exemplar_html)
         if not required:
             return []
+        if not require_table_block:
+            table_title = _exemplar_table_block_title(exemplar_html)
+            if table_title:
+                required = [title for title in required
+                            if title.casefold() != table_title.casefold()]
         present = _detail_h2_norms(value)
         return [title for title in required
                 if title.casefold() not in present]
@@ -714,7 +759,7 @@ def _snapshot_id_sets(snapshot):
 
 
 def validate_fill_plan(fill_plan, snapshot=None, profile=None,
-                       exemplar_html=None):
+                       exemplar_html=None, require_table_block=True):
     """Validate a fill_plan dict (or bare item list).
 
     Returns {"items": [...], "stripped_locked": [...],
@@ -724,6 +769,10 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None,
     exemplar_html (rule 14 only): the category exemplar's HTML string
     (or None for the legacy fixed pair); the validator never reads
     files itself - the caller resolves and passes the content.
+    require_table_block (rule 14 only): False for plain-compose cards
+    (neutral products with no series — the exemplar's sizes
+    <h2>+<table> block is optional there, every other <h2> still
+    required); True everywhere else.
     """
     if isinstance(fill_plan, dict):
         raw_items = fill_plan.get("items", [])
@@ -864,7 +913,8 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None,
             # compose blocks. Genuinely absent values never reach this
             # point (dropped above); non-compose snapshots never match.
             if is_compose:
-                missing = _compose_missing_sections(value, exemplar_html)
+                missing = _compose_missing_sections(value, exemplar_html,
+                                                    require_table_block)
                 if missing:
                     _flag_soft(item, reasons,
                                COMPOSE_SECTIONS_REVIEW_REASON,

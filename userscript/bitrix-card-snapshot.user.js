@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.37
+// @version      1.3.38
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -19,6 +19,19 @@
 // On file:// pages the runtime allowlist check is bypassed with a
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
+
+// v1.3.38 changelog (plain composer, userscript-only):
+// neutral («нейтральные товары», no series/modifications) cards get the
+// same compose-quality path as parents: a second toggle
+// «Составить описание» in the «Источники» bar (payload
+// owner_compose_plain, storage bcf5ownercomposeplain:<cardId>), mutually
+// exclusive with «Составить родителя». The owner-URL cap is dynamic:
+// 12 while «Составить родителя» is ON (one link per future
+// modification), else 5 (plain cards — compose or regular fill; the
+// owner won't have more sources for such products). Poll ceiling 120
+// (~20 min) applies while EITHER compose toggle is ON; the give-up
+// overlay reads «План для родителя …» vs «План с описанием …»
+// accordingly.
 
 // v1.3.37 changelog (compose poll ceiling, userscript-only):
 // parent-compose cards («Составить родителя» ON) now poll up to 120
@@ -79,14 +92,20 @@
 // default (as compact as the old input), expands to 4 rows on focus or
 // when it holds >1 link, collapses back on blur when <=1 link. Same
 // storage key 'bcf5ownerref:<cardId>'; parsing unchanged (split on
-// commas/whitespace/newlines, http(s) only) except the cap is now 12
-// (was 5, matches the bridge PIPELINE_MAX_OWNER_URLS default).
+// commas/whitespace/newlines, http(s) only) except the cap is now
+// dynamic (v1.3.38): 12 while «Составить родителя» is ON (was 5,
+// matches the bridge PIPELINE_MAX_OWNER_URLS default), else 5
+// (bridge PIPELINE_MAX_PLAIN_URLS).
 // (b) NEW checkbox «Составить родителя» in the same bar (tooltip:
 // links = future modifications, the pipeline composes a parent
 // description with a size table over all of them): persisted per card_id
 // ('bcf5ownercompose:<cardId>', default off); when ON, snapshot() adds
 // top-level owner_compose_parent:true (absent otherwise, so old
-// snapshots are byte-identical). (c) Below the textarea the parsed links
+// snapshots are byte-identical). (b2, v1.3.38) second checkbox
+// «Составить описание» for neutral products (no series): persisted per
+// card_id ('bcf5ownercomposeplain:<cardId>', default off), mutually
+// exclusive with the parent toggle; when ON (and the parent toggle is
+// off), snapshot() adds top-level owner_compose_plain:true. (c) Below the textarea the parsed links
 // render as numbered lines with a × delete each (removing rewrites the
 // textarea + storage). The bar stays slim (max-width 280px) and keeps
 // its bottom:104px anchor so it never overlaps the Модификации button.
@@ -950,10 +969,12 @@
       owner_source_urls: ownerRefUrlsFor(cardId),
       fields: fields
     };
-    // v1.3.34: parent-composer target flag — present ONLY when the
-    // «Составить родителя» toggle is ON, so older snapshots without the
-    // key behave (and serialize) exactly as before.
+    // v1.3.34 parent-composer target flag + v1.3.38 plain-composer
+    // flag — each present ONLY when its toggle is ON (mutually
+    // exclusive in the bar, parent wins here), so older snapshots
+    // without the keys behave (and serialize) exactly as before.
     if (ownerComposeIsOn(cardId)) { snap.owner_compose_parent = true; }
+    else if (ownerPlainComposeIsOn(cardId)) { snap.owner_compose_plain = true; }
     return snap;
   }
 
@@ -966,6 +987,8 @@
   // writers and snapshot field logic are untouched.
   var OWNER_REF_PREFIX = 'bcf5ownerref:';
   var OWNER_REF_MAX_URLS = 12;
+  var OWNER_REF_MAX_URLS_PARENT = 12;
+  var OWNER_REF_MAX_URLS_PLAIN = 5;
   var OWNER_REF_MAX_LEN = 500;
   // Parent-composer toggle (v1.3.34): links = future modifications.
   var OWNER_COMPOSE_PREFIX = 'bcf5ownercompose:';
@@ -975,7 +998,8 @@
     return OWNER_REF_PREFIX + String(cardId || 'noid');
   }
 
-  function ownerRefParse(raw) {
+  function ownerRefParse(raw, cap) {
+    if (cap === undefined || cap === null) { cap = OWNER_REF_MAX_URLS; }
     var out = [];
     var tokens = String(raw === null || raw === undefined ? '' : raw)
       .split(/[\s,]+/);
@@ -987,7 +1011,7 @@
         url = url.slice(0, OWNER_REF_MAX_LEN);
       }
       if (out.indexOf(url) === -1) { out.push(url); }
-      if (out.length >= OWNER_REF_MAX_URLS) { break; }
+      if (out.length >= cap) { break; }
     }
     return out;
   }
@@ -1030,14 +1054,53 @@
     return ownerComposeLoad(cardId);
   }
 
+  // Plain-composer toggle (v1.3.38): neutral product, no series.
+  var OWNER_PLAIN_COMPOSE_PREFIX = 'bcf5ownercomposeplain:';
+
+  function ownerPlainComposeKey(cardId) {
+    return OWNER_PLAIN_COMPOSE_PREFIX + String(cardId || 'noid');
+  }
+
+  function ownerPlainComposeLoad(cardId) {
+    try {
+      return window.localStorage.getItem(ownerPlainComposeKey(cardId)) === '1';
+    } catch (e) { return false; }
+  }
+
+  function ownerPlainComposeSave(cardId, on) {
+    try {
+      if (on) { window.localStorage.setItem(ownerPlainComposeKey(cardId), '1'); }
+      else { window.localStorage.removeItem(ownerPlainComposeKey(cardId)); }
+    } catch (e) { /* storage may be unavailable — checkbox keeps working */ }
+  }
+
+  function ownerPlainComposeIsOn(cardId) {
+    try {
+      var box = document.getElementById('bcf5plaincompose-check');
+      if (box) { return !!box.checked; }
+    } catch (e) { /* fall through to storage */ }
+    return ownerPlainComposeLoad(cardId);
+  }
+
+  // Effective owner-URL cap: 12 while «Составить родителя» is ON (one
+  // link per future modification), else 5 (plain cards — compose or
+  // regular fill; the owner won't have more sources for them).
+  function ownerRefCap(cardId) {
+    try {
+      if (ownerComposeIsOn(cardId)) { return OWNER_REF_MAX_URLS_PARENT; }
+    } catch (e) { /* storage/DOM unavailable — plain cap */ }
+    return OWNER_REF_MAX_URLS_PLAIN;
+  }
+
   function ownerRefUrlsFor(cardId) {
+    var cap = ownerRefCap(cardId);
     try {
       var input = document.getElementById('bcf5ref-input');
       if (input && typeof input.value === 'string') {
-        return ownerRefParse(input.value);
+        return ownerRefParse(input.value, cap);
       }
     } catch (e) { /* fall through to storage */ }
-    return ownerRefParse(ownerRefLoad(cardId));
+    return ownerRefParse(ownerRefLoad(cardId), cap);
   }
 
   function ensureOwnerRefBar() {
@@ -1060,7 +1123,7 @@
       var label = document.createElement('div');
       label.style.cssText = 'font-weight:bold;white-space:nowrap;flex:0 0 auto;';
       label.textContent = 'Источники';
-      label.title = 'Ссылки на товар у производителя через запятую — робот возьмёт данные оттуда в первую очередь. Можно оставить пустым.';
+      label.title = 'Ссылки на товар у производителя — робот возьмёт данные оттуда в первую очередь. Обычный товар: до 5 ссылок; родитель: до 12 (включите «Составить родителя»). Можно оставить пустым.';
       var input = document.createElement('textarea');
       input.id = 'bcf5ref-input';
       input.rows = 1;
@@ -1076,7 +1139,9 @@
         'max-height:96px;overflow-y:auto;';
       function paintRefList() {
         var urls;
-        try { urls = ownerRefParse(input.value); }
+        var id = null;
+        try { id = queryParam('ID'); } catch (e0) {}
+        try { urls = ownerRefParse(input.value, ownerRefCap(id)); }
         catch (e2) { urls = []; }
         // Slim when idle: the list shows only with >=1 link; the
         // textarea grows only with >1 link (or while focused).
@@ -1109,11 +1174,11 @@
               'background:#eef1f3;border-radius:3px;font-size:10px;line-height:1;' +
               'padding:0 4px 1px 4px;color:#555;';
             del.addEventListener('click', function () {
-              var rest = ownerRefParse(input.value);
-              rest.splice(idx, 1);
-              input.value = rest.join('\n');
               var id = null;
               try { id = queryParam('ID'); } catch (e3) {}
+              var rest = ownerRefParse(input.value, ownerRefCap(id));
+              rest.splice(idx, 1);
+              input.value = rest.join('\n');
               ownerRefSave(id, input.value);
               paintRefList();
             });
@@ -1136,7 +1201,9 @@
       });
       input.addEventListener('blur', function () {
         // Collapse when idle: 1 row unless several links need the room.
-        if (ownerRefParse(input.value).length <= 1) {
+        var id = null;
+        try { id = queryParam('ID'); } catch (e2) {}
+        if (ownerRefParse(input.value, ownerRefCap(id)).length <= 1) {
           input.rows = 1;
           input.style.height = '20px';
         }
@@ -1152,11 +1219,21 @@
       composeBox.type = 'checkbox';
       composeBox.id = 'bcf5compose-check';
       composeBox.checked = ownerComposeLoad(cardId);
-      composeBox.title = 'ссылки = будущие модификации; конвейер составит описание с таблицей на все модификации';
+      composeBox.title = 'ссылки = будущие модификации; конвейер составит описание с таблицей на все модификации (до 12 ссылок)';
       composeBox.addEventListener('change', function () {
         var id = null;
         try { id = queryParam('ID'); } catch (e2) {}
         ownerComposeSave(id, composeBox.checked);
+        if (composeBox.checked) {
+          // Mutually exclusive: a card is either a parent or a plain
+          // product, never both.
+          ownerPlainComposeSave(id, false);
+          try {
+            var plainBox = document.getElementById('bcf5plaincompose-check');
+            if (plainBox) { plainBox.checked = false; }
+          } catch (e3) {}
+        }
+        paintRefList();
       });
       var composeText = document.createElement('span');
       composeText.textContent = 'Составить родителя';
@@ -1164,6 +1241,35 @@
       composeRow.appendChild(composeBox);
       composeRow.appendChild(composeText);
       bar.appendChild(composeRow);
+      // Plain-composer toggle (v1.3.38): neutral product, no series —
+      // same compose-quality path, no modification table (cap 5).
+      var plainRow = document.createElement('label');
+      plainRow.style.cssText = 'display:flex;align-items:center;gap:4px;' +
+        'font-size:11px;cursor:pointer;white-space:nowrap;';
+      var plainBox = document.createElement('input');
+      plainBox.type = 'checkbox';
+      plainBox.id = 'bcf5plaincompose-check';
+      plainBox.checked = ownerPlainComposeLoad(cardId);
+      plainBox.title = 'ссылки = источники данных; конвейер составит описание товара без таблицы модификаций (до 5 ссылок)';
+      plainBox.addEventListener('change', function () {
+        var id = null;
+        try { id = queryParam('ID'); } catch (e2) {}
+        ownerPlainComposeSave(id, plainBox.checked);
+        if (plainBox.checked) {
+          ownerComposeSave(id, false);
+          try {
+            var parentBox = document.getElementById('bcf5compose-check');
+            if (parentBox) { parentBox.checked = false; }
+          } catch (e3) {}
+        }
+        paintRefList();
+      });
+      var plainText = document.createElement('span');
+      plainText.textContent = 'Составить описание';
+      plainText.title = plainBox.title;
+      plainRow.appendChild(plainBox);
+      plainRow.appendChild(plainText);
+      bar.appendChild(plainRow);
       bar.appendChild(list);
       document.body.appendChild(bar);
       paintRefList();
@@ -1442,13 +1548,14 @@
   // compose timeout + margin). Normal cards keep 45 (~7.5 min).
   var FILL_PLAN_POLL_MAX_COMPOSE = 120;
 
-  // Compose cards (toggle ON at send time) wait longer for their plan.
-  // ownerComposeIsOn is defined above (checkbox first, per-card
-  // bcf5ownercompose:<cardId> storage fallback) — same accessor the
-  // snapshot payload was built with.
+  // Compose cards (either toggle ON at send time) wait longer for
+  // their plan. ownerComposeIsOn / ownerPlainComposeIsOn are defined
+  // above (checkbox first, per-card storage fallback) — same accessors
+  // the snapshot payload was built with.
   function fillPlanPollMaxFor(cardId) {
     try {
       if (ownerComposeIsOn(cardId)) { return FILL_PLAN_POLL_MAX_COMPOSE; }
+      if (ownerPlainComposeIsOn(cardId)) { return FILL_PLAN_POLL_MAX_COMPOSE; }
     } catch (e) { /* storage/DOM unavailable — normal ceiling */ }
     return FILL_PLAN_POLL_MAX;
   }
@@ -1514,8 +1621,16 @@
       if (fillPlanPollCardId !== String(cardId)) { return; }
       stopFillPlanPoll();
       if (pollMax > FILL_PLAN_POLL_MAX) {
-        overlayStatus('План для родителя так и не появился за ~20 минут — ' +
-          'проверьте, что мост и executor работают, и нажмите „Заново".', true);
+        var plainGiveUp = false;
+        try { plainGiveUp = ownerPlainComposeIsOn(cardId); }
+        catch (e) { plainGiveUp = false; }
+        if (plainGiveUp) {
+          overlayStatus('План с описанием так и не появился за ~20 минут — ' +
+            'проверьте, что мост и executor работают, и нажмите „Заново".', true);
+        } else {
+          overlayStatus('План для родителя так и не появился за ~20 минут — ' +
+            'проверьте, что мост и executor работают, и нажмите „Заново".', true);
+        }
       } else {
         overlayStatus('План так и не появился за ~7 минут — проверьте, ' +
           'что мост и executor работают, и нажмите „Заново".', true);

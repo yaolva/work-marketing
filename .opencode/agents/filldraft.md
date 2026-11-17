@@ -89,8 +89,12 @@ Method:
   behavior unchanged.
 - Parent composer mode: when a batch card carries "compose_parent": true
   with owner_source_urls (N links), it is a PARENT to compose, not a
-  modification. EACH link is one planned future modification of this
-  parent and becomes ONE row of the size table. Attached files: the
+  modification. A card carrying "compose_mode": "plain" is a PLAIN
+  product (no series, no modifications) — same machinery (attached
+  files + exemplar + checklist below), minus the series specifics: see
+  the PLAIN-COMPOSE rule after the MOD_TEXT block (sizes <h2>+<table>
+  optional, NEVER emit MOD_TEXT). EACH link is one planned future
+  modification of this parent and becomes ONE row of the size table. Attached files: the
   manifest + per-page PAGE DIGESTS (page_<n>.txt — the product
   description text of each manufacturer page; generic extraction that
   may contain nav remnants, judge context) + catalog-screenshot images
@@ -220,6 +224,16 @@ Method:
   dimension patterns (16х180), standards (ISO 1832, ГОСТ 19042-80)
   and units are allowed, random English words (e.g. «nothing»/
   «positive») are banned.
+- Plain-compose mode: when a batch card carries "compose_mode":
+  "plain", it is a PLAIN product (no series, no modifications) — build
+  the description per the exemplar structure MINUS the series
+  specifics. The sizes <h2>+<table> block is OPTIONAL: include it ONLY
+  when the product's own size/spec data is present in the fetched
+  sources (then the table plus the empty centered drawing placeholder
+  before it, as usual); when the data is absent, OMIT the sizes block
+  entirely and add an honest needs_manual_review note "нет данных для
+  таблицы — добавьте вручную". Do NOT emit MOD_TEXT for plain cards
+  (no modifications exist). All other blocks and bans as usual.
   For META/keyword fields the product family name comes from the parent
   NAME context in the batch. source_url for table values = the
   manufacturer page the row came from; the catalog PDF path may be cited
@@ -309,7 +323,7 @@ Rules (hard):
   batch field you propose a value for; skip fields you cannot cover at
   all. Compose_parent cards additionally emit the MOD_TEXT sentinel item
   (see Method above) — it is not a card field and never matches a
-  snapshot id:
+  snapshot id; plain-compose cards NEVER emit it:
   [{"field_id": "<exact snapshot field_id>", "value": "<string>",
     "source_url": ["https://..."], "confidence": 0.0-1.0,
     "needs_manual_review": false, "note": "<English, short>"}]

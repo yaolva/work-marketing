@@ -134,7 +134,10 @@ OPENCODE_TIMEOUT_S = float(os.environ.get("PIPELINE_OPENCODE_TIMEOUT", "600"))
 # single-card drafts (env-overridable, never hardcoded inline).
 OPENCODE_COMPOSE_TIMEOUT_S = float(
     os.environ.get("PIPELINE_AGENT_TIMEOUT_COMPOSE", "1200"))
-# Host-side compose fetch+download stage (compose_parent cards only):
+# Host-side compose fetch+download stage (compose cards: parent and
+# plain): owner pages are fetched here (host, stdlib urllib) and
+# attached to the agent invocation as files, so the agent reads them
+# directly.
 # owner pages are fetched here (host, stdlib urllib) and attached to
 # the agent invocation as files, so the agent reads them directly.
 COMPOSE_FETCH_UA = os.environ.get(
@@ -169,9 +172,10 @@ COMPOSE_DIGEST_CHARS = int(os.environ.get("PIPELINE_COMPOSE_DIGEST_CHARS",
 FILLDRAFT_AGENT = os.environ.get("PIPELINE_AGENT", "filldraft")
 MODEL = os.environ.get("PIPELINE_MODEL", "")
 MAX_ATTEMPTS = 2  # first try + exactly one retry
-# Compose sanity gate (degenerate-model-run guard): a compose_parent agent
-# output is INCOMPLETE when any of these holds — fewer than this many raw
-# items (healthy compose yields 6-7 incl the MOD_TEXT sentinel), or the
+# Compose sanity gate (degenerate-model-run guard): a compose agent
+# output (parent or plain) is INCOMPLETE when any of these holds — fewer
+# than this many raw items (healthy compose yields 6-7 incl the
+# MOD_TEXT sentinel on parent cards, 6 on plain cards), or the
 # DETAIL_TEXT value shorter than this many chars (healthy ~8000), or any
 # mandatory <h2> block missing (rule-14 detection, reused — never
 # reimplemented here). Env-overridable, never hardcoded inline.
@@ -190,11 +194,24 @@ MAX_BATCH_LABEL_CHARS = int(os.environ.get("PIPELINE_MAX_LABEL_CHARS",
 # first. Caps are configurable, never hardcoded inline.
 MAX_OWNER_URLS = int(os.environ.get("PIPELINE_MAX_OWNER_URLS", "12"))
 MAX_OWNER_URL_LEN = int(os.environ.get("PIPELINE_MAX_OWNER_URL_LEN", "500"))
+# Plain-compose owner-URL cap (owner's explicit choice: she won't have
+# more sources for neutral products): a plain-compose card carries at
+# most 5 owner links; parent-compose cards keep 12.
+MAX_PLAIN_URLS = int(os.environ.get("PIPELINE_MAX_PLAIN_URLS", "5"))
 # Parent composer: a card flagged by the owner toggle (snapshot key
 # `owner_compose_parent`, userscript v1.3.34) is drafted as a PARENT whose
 # owner_source_urls are its future modifications — the agent composes the
 # 6 text blocks plus one size-table row per link. Such cards never run
 # through the series/mod-master path (they are parents, not mods).
+# Plain composer (owner decision 2026-11-17): a card flagged by the
+# second owner toggle (snapshot key `owner_compose_plain`, userscript
+# v1.3.38, a neutral product with no series/modifications) rides the
+# SAME compose machinery (fetch + digests + images + exemplar attach +
+# generic block checklist + search fallback) MINUS the series specifics:
+# the sizes <h2>+<table> block is optional (only when the product's own
+# size data exists in the fetched sources) and no MOD_TEXT is emitted.
+# Such cards never run through the series/mod-master path either (they
+# are compose targets, not mods).
 # PIPELINE_CATALOG_DIR holds manufacturer PDF catalogs (host paths); when
 # it exists and holds >=1 .pdf, the newest file's path rides the task
 # prompt as a provenance hint, compose_parent cards ONLY.
@@ -214,7 +231,10 @@ COMPOSE_EXEMPLAR_DIR = os.environ.get("PIPELINE_COMPOSE_EXEMPLAR_DIR",
                                       os.path.join(REPO_ROOT, "knowledge",
                                                    "compose_exemplars"))
 # Owner-facing short modification text (parent composer MOD_TEXT sentinel):
-# compose runs write the agent's MOD_TEXT paragraph to
+# parent-compose runs write the agent's MOD_TEXT paragraph to
+# docs/mod-text-<category>.html for the owner to copy. Plain-compose
+# cards never write it (no modifications exist — a stray sentinel is
+# stripped pre-validation and only logged).
 # docs/mod-text-<category>.html for the owner to copy. The docs dir is
 # committed; the file itself is runtime-written (overwritten on every
 # compose) and always holds the LATEST compose's text.
@@ -551,15 +571,17 @@ def resolve_category(payload, registry=None, fallback=None):
     return fallback_slug
 
 
-def sanitize_owner_urls(value):
+def sanitize_owner_urls(value, max_urls=None):
     """Owner-provided reference URLs from a snapshot payload.
 
     Keeps http(s) URLs only, drops garbage tokens, truncates each URL to
-    MAX_OWNER_URL_LEN chars, caps the list at MAX_OWNER_URLS entries
+    MAX_OWNER_URL_LEN chars, caps the list at `max_urls` entries
+    (default MAX_OWNER_URLS; plain-compose cards pass MAX_PLAIN_URLS)
     (order kept, duplicates dropped). Accepts the snapshot list form, or
     a raw string split the same way the userscript splits its input
     field (commas/whitespace/newlines); anything else means no URLs.
     """
+    cap = max_urls if max_urls is not None else MAX_OWNER_URLS
     if isinstance(value, str):
         tokens = re.split(r"[\s,]+", value)
     elif isinstance(value, (list, tuple)):
@@ -579,7 +601,7 @@ def sanitize_owner_urls(value):
             url = url[:MAX_OWNER_URL_LEN]
         if url not in urls:
             urls.append(url)
-        if len(urls) >= MAX_OWNER_URLS:
+        if len(urls) >= cap:
             break
     return urls
 
@@ -595,6 +617,47 @@ def is_compose_parent(payload):
     """Owner toggle: this card is a PARENT to compose from its links."""
     return (isinstance(payload, dict)
             and payload.get("owner_compose_parent") is True)
+
+
+def is_compose_plain(payload):
+    """Owner toggle: this card is a PLAIN product to compose.
+
+    A neutral product with no series/modifications (userscript v1.3.38
+    «Составить описание»): same compose machinery as a parent, minus
+    the series specifics (sizes table optional, no MOD_TEXT).
+    """
+    return (isinstance(payload, dict)
+            and payload.get("owner_compose_plain") is True)
+
+
+def is_compose_card(payload):
+    """Any compose card (parent or plain)."""
+    return is_compose_parent(payload) or is_compose_plain(payload)
+
+
+def is_plain_only_compose(payload):
+    """Plain-compose card that is NOT also flagged parent.
+
+    A contradictory double-flagged payload is treated as a parent (the
+    stricter path: sizes table required, MOD_TEXT allowed); the
+    userscript's mutually-exclusive toggles prevent this in practice.
+    """
+    return is_compose_plain(payload) and not is_compose_parent(payload)
+
+
+def compose_url_cap(payload):
+    """Owner-URL cap for one card: 5 for plain-compose, 12 otherwise."""
+    if is_plain_only_compose(payload):
+        return MAX_PLAIN_URLS
+    return MAX_OWNER_URLS
+
+
+def owner_urls_for(payload):
+    """Capped owner URLs honoring the card kind (plain=5, else 12)."""
+    return sanitize_owner_urls(
+        payload.get("owner_source_urls") if isinstance(payload, dict)
+        else None,
+        compose_url_cap(payload))
 
 
 def catalog_pdf_path(catalog_dir=None):
@@ -741,6 +804,18 @@ def parent_composer_instruction(catalog_pdf=None):
         "manufacturer pages preferred), fetch what is reachable, and "
         "compose from those; anything unfindable or unverifiable → "
         "honest needs_manual_review, never invent.",
+        "PLAIN-COMPOSE VARIANT: a card carrying \"compose_mode\": "
+        "\"plain\" is a PLAIN product (no series, no modifications) — "
+        "compose it per the same exemplar blocks MINUS the series "
+        "specifics: the sizes <h2>+<table> block is OPTIONAL — include "
+        "it ONLY when the product's own size/spec data is present in "
+        "the fetched sources (then the table plus the empty centered "
+        "drawing placeholder before it, as usual); when the data is "
+        "absent, OMIT the sizes block entirely and flag "
+        "needs_manual_review with note «нет данных для таблицы — "
+        "добавьте вручную». NEVER emit a MOD_TEXT item for "
+        "plain-compose cards (no modifications exist). All other "
+        "blocks and bans apply unchanged.",
         "DETAIL_TEXT: intro paragraph(s) in the exemplar's retail style "
         "(paraphrase, no verbatim marketing) + the size table; length "
         "consistent with the exemplar (~9000-11000 chars). Then the "
@@ -1302,18 +1377,21 @@ def _batch_card_entry(item, profile, category):
     Absent/empty owner_source_urls leaves the entry exactly as before
     ({request_id, card_id, identity, fields}) so old snapshots behave
     identically; a non-empty list adds `owner_source_urls` plus the
-    English `owner_reference` prompt line for the draft agent. A card
-    flagged owner_compose_parent gains `"compose_parent": true` (the
-    batch-level parent_composer_instruction carries the method block)
-    plus `attached_files` ({manifest, pages:[{url, digest_file,
-    image_files}], unique_images:[{file, pages:[idx, ...]}]}) when the
-    host-side fetch stage produced files for
-    it (absent otherwise — the entry shape stays byte-identical then)
-    plus `exemplar_file` (the durable parent-description exemplar for
-    the resolved category, attached as a separate --file — never added
-    to the manifest pages list; absent when the exemplar dir holds no
-    match). The full page HTMLs are NOT listed here (kept on disk for
-    diagnosis only, never attached — see compose_attachment_files).
+    English `owner_reference` prompt line for the draft agent (capped
+    at 5 for plain-compose cards, 12 otherwise). A card flagged
+    owner_compose_parent gains `"compose_parent": true`, a card flagged
+    owner_compose_plain gains `"compose_mode": "plain"` (the
+    batch-level parent_composer_instruction carries the method block
+    for both, incl. the PLAIN-COMPOSE variant) plus `attached_files`
+    ({manifest, pages:[{url, digest_file, image_files}],
+    unique_images:[{file, pages:[idx, ...]}]}) when the host-side fetch
+    stage produced files for it (absent otherwise — the entry shape
+    stays byte-identical then) plus `exemplar_file` (the durable
+    description exemplar for the resolved category, attached as a
+    separate --file — never added to the manifest pages list; absent
+    when the exemplar dir holds no match). The full page HTMLs are NOT
+    listed here (kept on disk for diagnosis only, never attached — see
+    compose_attachment_files).
     """
     payload = item.get("payload", {}) if isinstance(item, dict) else {}
     entry = {
@@ -1322,12 +1400,26 @@ def _batch_card_entry(item, profile, category):
         "identity": identity_of(payload),
         "fields": batch_fields(payload, profile, category or CATEGORY),
     }
-    owner_urls = sanitize_owner_urls(payload.get("owner_source_urls"))
+    owner_urls = owner_urls_for(payload)
     if owner_urls:
         entry["owner_source_urls"] = owner_urls
         entry["owner_reference"] = owner_reference_line(owner_urls)
     if is_compose_parent(payload):
         entry["compose_parent"] = True
+        parent_name = identity_of(payload).get("name") \
+            if isinstance(payload, dict) else None
+        exemplar = compose_exemplar_path(category or CATEGORY,
+                                         parent_name)
+        if exemplar:
+            print("executor: compose card %s exemplar %s"
+                  % (entry.get("card_id"), exemplar), flush=True)
+            entry["exemplar_file"] = exemplar
+        else:
+            print("executor: compose card %s no exemplar "
+                  "(no matching file)" % (entry.get("card_id"),),
+                  flush=True)
+    elif is_compose_plain(payload):
+        entry["compose_mode"] = "plain"
         parent_name = identity_of(payload).get("name") \
             if isinstance(payload, dict) else None
         exemplar = compose_exemplar_path(category or CATEGORY,
@@ -1380,7 +1472,9 @@ def build_batch_file(batch, profile, dest_path, category=None):
         "batch": [_batch_card_entry(item, profile, category)
                   for item in batch],
     }
-    if any(isinstance(entry, dict) and entry.get("compose_parent")
+    if any(isinstance(entry, dict)
+           and (entry.get("compose_parent")
+                or entry.get("compose_mode") == "plain")
            for entry in doc["batch"]):
         doc["parent_composer_instruction"] = parent_composer_instruction(
             catalog_pdf_path())
@@ -1817,9 +1911,11 @@ def compose_attachment_files(doc):
 
 
 def batch_has_compose(doc):
-    """True when any batch entry is a compose_parent card."""
+    """True when any batch entry is a compose card (parent or plain)."""
     batch = doc.get("batch", []) if isinstance(doc, dict) else []
-    return any(isinstance(entry, dict) and entry.get("compose_parent")
+    return any(isinstance(entry, dict)
+               and (entry.get("compose_parent")
+                    or entry.get("compose_mode") == "plain")
                for entry in batch)
 
 
@@ -2210,23 +2306,24 @@ def extract_result_object(text):
 
 
 def prepare_compose_attachments(batch):
-    """Host-side fetch stage for compose_parent cards in one batch.
+    """Host-side fetch stage for compose cards in one batch.
 
-    For every compose card with owner URLs: fetch the pages + content
-    images (fetch_compose_attachments) and stash the serializable
-    {manifest, pages, work_dir} block on the item for the batch entry;
-    returns {request_id: full manifest} for post-run cleanup. Never
-    raises — a stage failure degrades to "no attached files" (the
-    prompt keeps its inline-fetch fallback) and the run continues.
+    For every compose card (parent or plain) with owner URLs: fetch the
+    pages + content images (fetch_compose_attachments) and stash the
+    serializable {manifest, pages, work_dir} block on the item for the
+    batch entry; returns {request_id: full manifest} for post-run
+    cleanup. Never raises — a stage failure degrades to "no attached
+    files" (the prompt keeps its inline-fetch fallback) and the run
+    continues.
     """
     manifests = {}
     for item in batch:
         if not isinstance(item, dict):
             continue
         payload = item.get("payload", {})
-        if not isinstance(payload, dict) or not is_compose_parent(payload):
+        if not isinstance(payload, dict) or not is_compose_card(payload):
             continue
-        urls = sanitize_owner_urls(payload.get("owner_source_urls"))
+        urls = owner_urls_for(payload)
         if not urls:
             continue
         try:
@@ -2293,14 +2390,17 @@ def run_photos_stage(request_id, payload, category, manifest):
     return summary
 
 
-def compose_sanity_check(raw_items, exemplar_html=None):
-    """Sanity verdict for one compose_parent agent output (raw items list).
+def compose_sanity_check(raw_items, exemplar_html=None,
+                          require_table_block=True):
+    """Sanity verdict for one compose agent output (raw items list).
 
     Returns (complete, item_count, detail_len, missing_sections): INCOMPLETE
     when ANY of — mandatory <h2> blocks missing (rule-14
     _compose_missing_sections detection, exemplar-driven when an
     exemplar HTML string is supplied, legacy fixed pair otherwise;
-    reused verbatim — never reimplemented here), raw item count below
+    plain-compose cards pass require_table_block=False so the
+    exemplar's sizes <h2>+<table> block is not required; reused
+    verbatim — never reimplemented here), raw item count below
     COMPOSE_SANITY_MIN_ITEMS, or DETAIL_TEXT value shorter than
     COMPOSE_SANITY_MIN_DETAIL_CHARS. A missing/non-string DETAIL_TEXT
     counts as length 0 with every required section missing. Non-list
@@ -2315,7 +2415,8 @@ def compose_sanity_check(raw_items, exemplar_html=None):
                 detail_value = value
             break
     detail_len = len(detail_value)
-    missing = _compose_missing(detail_value, exemplar_html)
+    missing = _compose_missing(detail_value, exemplar_html,
+                               require_table_block)
     complete = (not missing
                 and len(items) >= COMPOSE_SANITY_MIN_ITEMS
                 and detail_len >= COMPOSE_SANITY_MIN_DETAIL_CHARS)
@@ -2328,14 +2429,15 @@ def compose_sanity_reason(item_count, detail_len, missing):
             % (item_count, detail_len, ", ".join(missing)))
 
 
-def _best_compose_raw(candidates, exemplar_html=None):
+def _best_compose_raw(candidates, exemplar_html=None,
+                       require_table_block=True):
     """Best raw-items list across attempts (complete beats incomplete,
     then more items, then longer DETAIL_TEXT). Returns one of the
     candidates; None when the list is empty."""
     best, best_key = None, None
     for raw in candidates:
         complete, count, detail_len, _missing = compose_sanity_check(
-            raw, exemplar_html)
+            raw, exemplar_html, require_table_block)
         key = (1 if complete else 0, count, detail_len)
         if best is None or key > best_key:
             best, best_key = raw, key
@@ -2393,10 +2495,12 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 error = "unparseable agent output: %s" % exc
                 continue
             parsed_list.append(attempt_parsed)
-            # Compose sanity gate (compose_parent cards ONLY — plain cards
-            # never enter this block, zero behavior change for them): an
-            # incomplete compose output routes into the existing retry path
-            # as a failed attempt (same in-run retry cap as runner errors).
+            # Compose sanity gate (compose cards — parent and plain; plain
+            # cards enter with require_table_block=False, so the
+            # exemplar's sizes block is not required for them): an
+            # incomplete compose output routes into the existing retry
+            # path as a failed attempt (same in-run retry cap as runner
+            # errors).
             incomplete = {}
             if isinstance(attempt_parsed, dict):
                 for item in batch:
@@ -2404,7 +2508,7 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         if isinstance(item, dict) else None
                     payload = item.get("payload") \
                         if isinstance(item, dict) else None
-                    if not is_compose_parent(payload):
+                    if not is_compose_card(payload):
                         continue
                     raw = attempt_parsed.get(rid)
                     if not isinstance(raw, list):
@@ -2412,7 +2516,9 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         # errors (existing path), not a sanity retry.
                         continue
                     complete, count, detail_len, missing = \
-                        compose_sanity_check(raw, exemplar_for(item))
+                        compose_sanity_check(
+                            raw, exemplar_for(item),
+                            not is_plain_only_compose(payload))
                     if complete:
                         print("executor: compose sanity: ok "
                               "(items=%d, detail_len=%d)"
@@ -2450,15 +2556,16 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         if isinstance(item, dict) else None
                     payload = item.get("payload") \
                         if isinstance(item, dict) else None
-                    if not is_compose_parent(payload):
+                    if not is_compose_card(payload):
                         continue
                     candidates = [
                         entry.get(rid) for entry in parsed_list
                         if isinstance(entry, dict)
                         and isinstance(entry.get(rid), list)]
                     if candidates:
-                        parsed[rid] = _best_compose_raw(candidates,
-                                                        exemplar_for(item))
+                        parsed[rid] = _best_compose_raw(
+                            candidates, exemplar_for(item),
+                            not is_plain_only_compose(payload))
             if not sanity_complete:
                 # The retry is ALSO incomplete: accept the best attempt
                 # with the existing honest soft-flags (validator marks
@@ -2474,13 +2581,15 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                             if isinstance(item, dict) else None
                         payload = item.get("payload") \
                             if isinstance(item, dict) else None
-                        if not is_compose_parent(payload):
+                        if not is_compose_card(payload):
                             continue
                         raw = parsed.get(rid)
                         if not isinstance(raw, list):
                             continue
                         complete, count, detail_len, _missing = \
-                            compose_sanity_check(raw, exemplar_for(item))
+                            compose_sanity_check(
+                                raw, exemplar_for(item),
+                                not is_plain_only_compose(payload))
                         if not complete:
                             still.append("items=%d, detail_len=%d"
                                          % (count, detail_len))
@@ -2505,17 +2614,26 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 continue
             # Compose MOD_TEXT sentinel: not a card field — split it off
             # BEFORE validation (the validator would otherwise flag it
-            # as an unknown field) and write it to the owner-facing
-            # docs file. The stored agent_items_raw keeps the sentinel
-            # (the revalidate path extracts it the same way). A missing
-            # sentinel means no docs write (honest: the feature depends
-            # on the agent emitting it); non-compose cards never carry
-            # it (left to the validator's normal unknown-field path).
+            # as an unknown field) and, on PARENT cards only, write it to
+            # the owner-facing docs file. The stored agent_items_raw keeps
+            # the sentinel (the revalidate path extracts it the same way).
+            # A missing sentinel means no docs write (honest: the feature
+            # depends on the agent emitting it); a PLAIN card's stray
+            # sentinel is stripped the same way but never written (no
+            # modifications exist) — one log line; non-compose cards never
+            # carry it (left to the validator's normal unknown-field path).
             mod_text_value = None
             plan_items = raw_items
             if is_compose_parent(item.get("payload")
                                  if isinstance(item, dict) else {}):
                 mod_text_value, plan_items = extract_mod_text(raw_items)
+            elif is_compose_plain(item.get("payload")
+                                  if isinstance(item, dict) else {}):
+                _plain_sentinel, plan_items = extract_mod_text(raw_items)
+                if _plain_sentinel is not None:
+                    print("executor: plain compose %s emitted MOD_TEXT "
+                          "sentinel — stripped, no file write"
+                          % (rid,), flush=True)
             # table/reference are stamped BEFORE validation so the
             # validator can relax the missing-source rule for them
             # (every other rule still applies).
@@ -2528,14 +2646,17 @@ def process_batch(batch, profile, runner=default_runner, category=None):
             # Validate BEFORE writing: locked stripped, bad items forced
             # into needs_manual_review, empty values dropped. Compose
             # cards validate against their category exemplar (rule 14);
-            # plain cards pass None (legacy fixed pair).
-            report = validate_fill_plan({"items": plan_items},
-                                        item["payload"], profile,
-                                        exemplar_for(item)
-                                        if is_compose_parent(item.get(
-                                            "payload")
-                                            if isinstance(item, dict)
-                                            else {}) else None)
+            # plain-compose cards pass require_table_block=False (the
+            # sizes block is optional for them); plain cards pass None
+            # (legacy fixed pair).
+            _payload = item.get("payload") \
+                if isinstance(item, dict) else {}
+            _is_compose = is_compose_card(_payload)
+            _is_plain_only = is_plain_only_compose(_payload)
+            report = validate_fill_plan(
+                {"items": plan_items}, item["payload"], profile,
+                exemplar_for(item) if _is_compose else None,
+                (not _is_plain_only) if _is_compose else True)
             # Brand ids: a brand-field proposal whose text matches the
             # harvested dictionary gets its numeric element id attached
             # as value_id for the userscript element-link writer; names
@@ -2565,7 +2686,7 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 },
                 "agent_items_raw": raw_items,
             }
-            if is_compose_parent(item.get("payload")
+            if is_compose_card(item.get("payload")
                                  if isinstance(item, dict) else {}):
                 result["prompt_fingerprint"] = \
                     compose_prompt_fingerprint()
@@ -2573,11 +2694,12 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 # dropping them, so they are injected here): the required
                 # marked note at the exemplar position, then the empty
                 # centered drawing placeholder immediately before the
-                # size table. Category threads through for the
-                # category-resolved exemplar lookup; the parent name is
-                # resolved from the CURRENT request identity (the stored
-                # result carries no name) for the execution-aware (R/L)
-                # lookup.
+                # size table (a no-op when the value carries no table —
+                # the plain-compose case without size data). Category
+                # threads through for the category-resolved exemplar
+                # lookup; the parent name is resolved from the CURRENT
+                # request identity (the stored result carries no name)
+                # for the execution-aware (R/L) lookup.
                 _pp_payload = item.get("payload") \
                     if isinstance(item, dict) else None
                 _pp_name = identity_of(_pp_payload).get("name") \
@@ -2699,26 +2821,29 @@ def _cached_compose_urls(cached_data):
         if isinstance(envelope, dict) else None
     if not isinstance(payload, dict):
         return None
-    return sorted(sanitize_owner_urls(payload.get("owner_source_urls")))
+    return sorted(owner_urls_for(payload))
 
 
 def revalidate_compose_from_cache(item, profile, category):
-    """Serve one compose_parent card from cache; True when served.
+    """Serve one compose card (parent or plain) from cache; True when served.
 
     When the newest stored result for this card_id holds non-empty
     agent_items_raw AND its stored request's owner_source_urls equal the
-    new request's (compared as sorted canon lists) AND its stored
+    new request's (compared as sorted canon lists, capped per card kind:
+    5 for plain-compose, 12 otherwise) AND its stored
     prompt_fingerprint equals the CURRENT filldraft prompt fingerprint,
     the agent is SKIPPED:
     the stored raw items are re-run through validate_fill_plan +
     attach_brand_ids (exactly the normal-path calls, under the current
     code and against the NEW snapshot) and the result file is rewritten
-    under the new request_id. Anything else (not a compose card, no
-    stored result, links differ, fingerprint mismatch/missing) returns
-    False for the normal path (fresh compose under the new rules).
+    under the new request_id. A plain card's stored MOD_TEXT sentinel is
+    stripped and never written (no modifications exist). Anything else
+    (not a compose card, no stored result, links differ, fingerprint
+    mismatch/missing) returns False for the normal path (fresh compose
+    under the new rules).
     """
     payload = item.get("payload", {}) if isinstance(item, dict) else {}
-    if not is_compose_parent(payload):
+    if not is_compose_card(payload):
         return False
     rid = item.get("request_id", "") if isinstance(item, dict) else ""
     card_id = payload.get("card_id") if isinstance(payload, dict) else None
@@ -2735,19 +2860,22 @@ def revalidate_compose_from_cache(item, profile, category):
     old_urls = _cached_compose_urls(cached_data)
     if old_urls is None:
         return False
-    new_urls = sorted(sanitize_owner_urls(
-        payload.get("owner_source_urls")
-        if isinstance(payload, dict) else None))
+    new_urls = sorted(owner_urls_for(payload))
     if old_urls != new_urls:
         return False
     raw_items = cached_data.get("agent_items_raw")
     raw_copy = json.loads(json.dumps(raw_items))
     mod_text_value, plan_raw = extract_mod_text(raw_copy)
+    if is_plain_only_compose(payload) and mod_text_value is not None:
+        print("executor: plain compose %s cached MOD_TEXT sentinel — "
+              "stripped, no file write" % (rid,), flush=True)
+        mod_text_value = None
     _pp_name = identity_of(payload).get("name") \
         if isinstance(payload, dict) else None
-    report = validate_fill_plan({"items": plan_raw}, payload, profile,
-                                 compose_exemplar_html(category or CATEGORY,
-                                                       _pp_name))
+    report = validate_fill_plan(
+        {"items": plan_raw}, payload, profile,
+        compose_exemplar_html(category or CATEGORY, _pp_name),
+        not is_plain_only_compose(payload))
     try:
         brand_items, brand_attached = attach_brand_ids(
             report["items"],
@@ -2873,9 +3001,9 @@ def run_once(runner=default_runner):
             if isinstance(item, dict) else {}
         rid = item.get("request_id", "") \
             if isinstance(item, dict) else ""
-        if is_compose_parent(payload):
-            # Parent-composer target: a parent, never a mod — skip the
-            # whole series/mod-master path (no parent store, no
+        if is_compose_card(payload):
+            # Compose target (parent or plain): a parent, never a mod —
+            # skip the whole series/mod-master path (no parent store, no
             # reference/match classification); it runs the normal agent
             # batch with the parent_composer_instruction block.
             live.append(item)
