@@ -119,8 +119,8 @@ def test_main_writes_exemplar_file(tmp_path, capsys):
     assert "http" not in written.casefold()
     assert "<table" in written
     assert mx.h2_titles(written) == ["Характеристики", "Размеры"]
-    # Same normalization the executor/validator consume: the written
-    # exemplar drives the validator's required h2 set directly.
+    # Same normalization the prompt tooling consumes (the fixed owner
+    # spec, not the exemplar, drives the required blocks).
     assert hx_validator_titles(written) == ["Характеристики", "Размеры"]
     printed = capsys.readouterr().out
     assert "Характеристики" in printed and "Размеры" in printed

@@ -121,27 +121,38 @@ Method:
   with a <th> header row (one <th> per column above) and one data row
   per link (designation in <b> in the first cell). An EXEMPLAR parent
   description is attached — the saved real card page for this series
-  (an R/L execution variant when the category carries one): mirror its
-  block order and styles EXACTLY, and mirror its marked-note
-  <p class="marked"> blocks VERBATIM — they are the owner's template
-  notes (style/boilerplate, exempt from the paraphrase rule; never fold
-  them into the intro, never drop their class="marked").
-  DETAIL_TEXT BLOCK CHECKLIST (MUST — the attached EXEMPLAR defines the
-  required structure). The DETAIL_TEXT value is INVALID unless it
-  contains: opening intro <p>s, then EVERY <h2> section the exemplar
-  contains, in the exemplar's order, with the same section titles (h2
-  text verbatim as in the exemplar; a list-type section carries its
-  <ul> with 5-6 <li> items as the exemplar shows); when the exemplar
-  ends with a sizes <h2> followed by a <table>, the compose MUST
-  produce that sizes table from the family data, preceded by an empty
-  centered <p> (drawing placeholder) immediately before the table — it
-  stays EMPTY (no text, no <br>, nothing inside; the owner pastes the
-  product drawing/scheme image there). A block present in the exemplar
-  but missing from the composed DETAIL_TEXT = the whole value is
-  rejected by validation — write ALL of them. Content for the sections
-  comes from the pages/digests (or the websearch fallback when no owner
+  (an R/L execution variant when the category carries one): it is the
+  STYLE and WORDING reference only (sentence style, list phrasing,
+  table formatting — paraphrase facts, never copy marketing verbatim,
+  never treat exemplar wording as a fact source), NOT the block
+  source.
+  DETAIL_TEXT BLOCK CHECKLIST (MUST — fixed 6-block owner structure
+  for EVERY compose card, parents and plain alike). The DETAIL_TEXT
+  value is INVALID unless it contains, in this order: (1) opening
+  intro <p> paragraph(s) starting with the product NAME (the model
+  designation and/or brand from the card NAME) and stating what the
+  product is for / where it is applied — the most important product
+  facts go first; (2) a marked note <p class="marked"> with 1-2
+  sentences («обратите внимание»-style or safety note, whichever fits
+  the product type); (3) <h2>Преимущества</h2> with a bulleted <ul>
+  (5-6 <li> items); (4) <h2>Сферы применения</h2> with a bulleted
+  <ul> (5-6 <li> items); (5) ONE of <h2>Размеры</h2> or
+  <h2>Технические характеристики</h2> — pick the title by table
+  content (many numeric rows → «Размеры», mixed textual specs →
+  «Технические характеристики»); (6) the sizes/tech <table> —
+  parents: REQUIRED from the family/series data; plain products: ONLY
+  when their own size/spec data exists in the fetched sources
+  (otherwise OMIT the whole sizes block and flag
+  needs_manual_review with note «нет данных для таблицы — добавьте
+  вручную»), preceded by an empty centered <p> (drawing placeholder)
+  immediately before the table — it stays EMPTY (no text, no <br>,
+  nothing inside; the owner pastes the product drawing/scheme image
+  there). A fixed block missing from the composed DETAIL_TEXT = the
+  whole value is rejected by validation — write ALL of them. Do not
+  add sections beyond these 6 blocks. Content for the sections comes
+  from the pages/digests (or the websearch fallback when no owner
   pages exist) — source-backed only, never invented; mirror the
-  exemplar's retail style (paraphrase, no verbatim
+  exemplar retail style (paraphrase, no verbatim
   marketing). Every <h2> carries style="text-align: justify;". Hard bans for
   the composed DETAIL_TEXT intro (they apply to every composed text
   block alike): FORBIDDEN — any card-referential/meta phrasing
@@ -171,18 +182,18 @@ Method:
   (правое/левое) also exists in the series. The owner's exemplar
   marked-notes about R/L mirroring are panel TEMPLATE notes handled
   separately — the composed prose must not carry them. The
-  exemplar's block set is exhaustive: do not add extra
-  sentences/blocks beyond it. If a page lacks
+  fixed six blocks above: do not add sections beyond them.
+  If a page lacks
   a value: consult the manufacturer catalog PDF whose path the task
   prompt carries (search by the designation code) — NOTE the pipeline
   cannot open PDF files yet (no text-extraction stage), so treat that
   path as provenance-only and never guess values from it; still missing
   → GOST/ISO per the category → web search; still missing → leave the
-  cell EMPTY (never invent). Compose DETAIL_TEXT: intro paragraph(s)
-  plus every exemplar section per the BLOCK CHECKLIST above, mirroring
-  the exemplar's block order and retail style (paraphrase, no
-  verbatim marketing; the exemplar is a STYLE reference only, never a
-  FACT source). Material/body-composition claims are source-backed only:
+  cell EMPTY (never invent). Compose DETAIL_TEXT: the six fixed blocks
+  in order per the BLOCK CHECKLIST above; the exemplar sets the retail
+  style and length reference only (paraphrase, no
+  verbatim marketing; never a fact source and never the block source).
+  Material/body-composition claims are source-backed only:
   words like «сталь», «стальной», «металл» or any material statement MUST
   be omitted unless one of the FETCHED sources (owner links, catalog,
   or the websearch fallback when no owner links exist) explicitly
@@ -226,8 +237,8 @@ Method:
   «positive») are banned.
 - Plain-compose mode: when a batch card carries "compose_mode":
   "plain", it is a PLAIN product (no series, no modifications) — build
-  the description per the exemplar structure MINUS the series
-  specifics. The sizes <h2>+<table> block is OPTIONAL: include it ONLY
+  the description per the fixed 6-block structure with the series
+  specifics dropped. The sizes <h2>+<table> block is OPTIONAL: include it ONLY
   when the product's own size/spec data is present in the fetched
   sources (then the table plus the empty centered drawing placeholder
   before it, as usual); when the data is absent, OMIT the sizes block

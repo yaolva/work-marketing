@@ -1,12 +1,11 @@
-"""Compose prompt generalization pins (exemplar-driven structure).
+"""Compose prompt pins: the FIXED owner-spec block structure.
 
-The compose block checklist is generic: the attached exemplar defines
-the required structure (no hardcoded turning-tools block list), and a
-compos card without owner links must fall back to websearch. These
-grep-level tests pin that the hardcoded list is gone from BOTH places
-that carried it (filldraft.md compose mode + the batch-level
-parent_composer_instruction) and that the generic rule + search
-fallback are present.
+Owner decision 2026-11-17: the compose block checklist is a fixed
+six-block owner spec in BOTH places that carry it (filldraft.md
+compose mode + the batch-level parent_composer_instruction) — the
+attached exemplar is the STYLE and WORDING reference only, not the
+block source. These grep-level tests pin the fixed sentences and
+the absence of the exemplar-as-source rule.
 
 Run in Docker: docker compose run --rm bridge python -m pytest /app/tests
 No network. filldraft.md reaches the container via the read-only
@@ -47,49 +46,59 @@ def compose_region(text):
     return re.sub(r"\s+", " ", text[start:end])
 
 
-GENERIC_SENTENCES = [
-    # The generic checklist rule (must survive paraphrase-free).
-    "EVERY <h2> section the exemplar contains",
-    "same section titles (h2 text verbatim as in the exemplar",
-    "preceded by an empty centered <p>",
+FIXED_SENTENCES = [
+    # The fixed six-block checklist (wording pinned loosely).
+    "fixed 6-block owner structure",
+    "starting with the product NAME",
+    "marked note",
+    "with a bulleted",
+    "ONE of",
+    # The h2 title-choice rule for block 5.
+    "pick the title by table",
+    # The parent table rule and the plain honest flag.
+    "REQUIRED from the family/series data",
+    "нет данных для таблицы",
+    # Exemplar demoted to style/wording reference.
+    "STYLE and WORDING reference only",
     # Search fallback for cards without owner links.
     "When the card carries NO",
     "official manufacturer pages preferred",
 ]
 
-# Turning-tools-hardcoded leftovers that must NOT appear in the compose
-# region anymore (they live on only in the plain-card template and in
-# category data, outside this region).
-HARDCODED_MARKERS = [
-    "Преимущества</h2>",
-    "Сферы применения</h2>",
-    "Расшифровка обозначения</h2>",
-    "(1) 2-4 intro",
+# The exemplar-as-block-source rule that must NOT appear anymore.
+EXEMPLAR_SOURCE_MARKERS = [
+    "EVERY <h2> section the exemplar contains",
+    "h2 text verbatim as in the exemplar",
+    "the attached EXEMPLAR defines the",
+    "exemplar blocks MINUS the series",
+    "exemplar structure MINUS the series",
 ]
 
 
-def test_filldraft_compose_checklist_is_generic():
+def test_filldraft_compose_checklist_is_fixed_spec():
     region = compose_region(read_filldraft())
-    for sentence in GENERIC_SENTENCES:
+    for sentence in FIXED_SENTENCES:
         assert sentence in region, sentence
-    for marker in HARDCODED_MARKERS:
+    for marker in EXEMPLAR_SOURCE_MARKERS:
         assert marker not in region, marker
 
 
-def test_filldraft_compose_no_numbered_block_list():
-    """The old (1)..(6) turning-tools block enumeration is gone."""
-    region = compose_region(read_filldraft())
-    for marker in ("(2) <h2", "(3) <h2", "(4) <h2", "(6) the horizontal"):
-        assert marker not in region, marker
-
-
-def test_batch_instruction_checklist_is_generic():
+def test_batch_instruction_checklist_is_fixed_spec():
     block = hx.parent_composer_instruction()
-    for sentence in ("EVERY <h2> section the exemplar contains",
-                     "h2 text verbatim",
-                     "drawing placeholder",
+    for sentence in ("STYLE and WORDING reference only",
+                     "six blocks",
+                     "marked note",
+                     "with a bulleted",
+                     "ONE of",
+                     "Размеры",
+                     "Технические характеристики",
+                     "pick by table",
+                     "REQUIRED from the family data",
                      "When a card carries NO owner links",
                      "official manufacturer pages preferred"):
         assert sentence in block, sentence
-    for marker in ("Преимущества", "Сферы применения", "Расшифровка"):
+    for marker in ("EVERY <h2> section the exemplar contains",
+                   "h2 text verbatim",
+                   "same exemplar blocks",
+                   "specifics: the sizes"):
         assert marker not in block, marker

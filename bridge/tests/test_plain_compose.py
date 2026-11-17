@@ -23,8 +23,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import host_executor as hx  # noqa: E402
 from validator import (  # noqa: E402
+    COMPOSE_MARKED_NOTE_MISSING,
     _compose_missing_sections,
-    _exemplar_table_block_title,
     is_compose_snapshot,
 )
 
@@ -149,10 +149,9 @@ def item(field_id, value):
 
 
 def detail_body(with_sizes=True):
-    """Gate-passing long DETAIL_TEXT; sizes block optional."""
+    """Gate-passing long DETAIL_TEXT; sizes block optional for plain."""
     body = ("<p>Вводный абзац в стиле exemplara. " + "Текст. " * 400 + "</p>"
-            '<h2 style="text-align: justify;">Расшифровка обозначения</h2>'
-            "<p>Код.</p>"
+            '<p class="marked">Обратите внимание: беречь от влаги.</p>'
             '<h2 style="text-align: justify;">Преимущества</h2>'
             "<ul><li>Прочность.</li><li>Точность.</li></ul>"
             '<h2 style="text-align: justify;">Сферы применения</h2>'
@@ -275,27 +274,31 @@ def test_batch_has_compose_plain_only():
 
 # ---- validator: sizes block optional for plain ----
 
-def test_exemplar_table_block_title():
-    assert _exemplar_table_block_title(EXEMPLAR_HTML) == "Размеры"
-    assert _exemplar_table_block_title(EXEMPLAR_NO_TABLE) is None
-    assert _exemplar_table_block_title("<html></html>") is None
+# The fixed owner spec carries no exemplar-derived table title: the
+# import-time shim always returns None (kept for compatibility).
+def test_table_block_title_shim_is_none():
+    from validator import _exemplar_table_block_title
+    assert _exemplar_table_block_title(EXEMPLAR_HTML) is None
     assert _exemplar_table_block_title(None) is None
 
 
-def test_missing_sections_plain_excludes_table():
+def test_missing_sections_parent_requires_sizes_block():
     value = detail_body(with_sizes=False)
-    assert _compose_missing_sections(value, EXEMPLAR_HTML, True) == [
-        "Размеры"]
-    assert _compose_missing_sections(value, EXEMPLAR_HTML, False) == []
-    assert _compose_missing_sections(detail_body(True), EXEMPLAR_HTML,
-                                     False) == []
-    assert _compose_missing_sections("<p>Пусто.</p>", EXEMPLAR_HTML,
-                                     False) == [
-        "Расшифровка обозначения", "Преимущества",
+    assert _compose_missing_sections(value, True) == [
+        "Размеры/Технические характеристики"]
+    assert _compose_missing_sections(detail_body(True), True) == []
+    assert _compose_missing_sections("<p>Пусто.</p>", True) == [
+        COMPOSE_MARKED_NOTE_MISSING, "Преимущества",
+        "Сферы применения", "Размеры/Технические характеристики"]
+
+
+def test_missing_sections_plain_skips_sizes_block():
+    value = detail_body(with_sizes=False)
+    assert _compose_missing_sections(value, False) == []
+    assert _compose_missing_sections(detail_body(True), False) == []
+    assert _compose_missing_sections("<p>Пусто.</p>", False) == [
+        COMPOSE_MARKED_NOTE_MISSING, "Преимущества",
         "Сферы применения"]
-    # Legacy no-exemplar pair carries no table block: flag changes nothing.
-    assert _compose_missing_sections(value, None, True) == []
-    assert _compose_missing_sections(value, None, False) == []
 
 
 # ---- gate: plain passes without sizes, parent retries ----
@@ -303,11 +306,11 @@ def test_missing_sections_plain_excludes_table():
 def test_gate_plain_vs_parent_table_requirement():
     items = healthy_plain_items(with_sizes=False)
     complete, count, detail_len, missing = hx.compose_sanity_check(
-        items, EXEMPLAR_HTML, False)
+        items, False)
     assert complete is True and missing == []
     complete, count, detail_len, missing = hx.compose_sanity_check(
-        items, EXEMPLAR_HTML, True)
-    assert complete is False and missing == ["Размеры"]
+        items, True)
+    assert complete is False and missing == ["Размеры/Технические характеристики"]
 
 
 def run_batch(rid, payload, scripts):
@@ -339,9 +342,12 @@ def test_plain_batch_no_retry_without_sizes(monkeypatch, tmp_path):
              for entry in result["fill_plan"]["items"]}
     assert "MOD_TEXT" not in by_id
     detail = by_id["DETAIL_TEXT"]["value"]
-    # Deterministic post-process ran: the exemplar's marked plate note is
-    # ensured, and no drawing placeholder appears without a table.
-    assert "подбираются отдельно" in detail
+    # Injection scoping (owner decision 2026-11-17): plaincat is not a
+    # turning-tools category, so no deterministic plate note applies;
+    # the agent-authored marked note survives, and no drawing
+    # placeholder appears without a table.
+    assert "беречь от влаги" in detail
+    assert "подбираются отдельно" not in detail
     assert hx.DRAWING_PLACEHOLDER not in detail
     reasons = [flag["reasons"]
                for flag in result["validation"]["forced_review"]
@@ -504,7 +510,7 @@ def test_filldraft_plain_compose_rule():
     assert "PLAIN-COMPOSE" in text
     assert "Do NOT emit MOD_TEXT for plain cards" in text
     assert "нет данных для таблицы" in text
-    assert "plain-compose cards NEVER emit it" in text
+    assert "fixed 6-block structure" in text
 
 
 def test_batch_instruction_plain_variant():
@@ -514,3 +520,27 @@ def test_batch_instruction_plain_variant():
     assert "NEVER emit a MOD_TEXT item" in block
     assert "нет данных для таблицы" in block
     assert "PARENT-COMPOSER MODE" in block
+    assert "fixed six-block structure" in block
+
+
+def test_plate_note_injection_scoped_to_turning_tools(monkeypatch,
+                                                      tmp_path):
+    """Owner decision 2026-11-17: required_marked_note returns the
+    plate note ONLY for turning-tools; every other category gets
+    None so the AGENT authors the category-appropriate marked note
+    (before the fix it returned the house-standard plate note for
+    any category whose exemplar carried a marked block)."""
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    for slug in ("turning-tools", "plaincat"):
+        with open(os.path.join(exdir, slug + ".html"), "w",
+                   encoding="utf-8") as f:
+            f.write(EXEMPLAR_HTML)
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    plate = hx.required_marked_note("turning-tools")
+    assert plate is not None and "подбираются отдельно" in plate
+    assert hx.required_marked_note("plaincat") is None
+    assert hx.required_marked_note("drills") is None
+    # ... so the plain post-process never injects the plate note.
+    assert hx.ensure_marked_note(detail_body(False),
+                                 "plaincat") == detail_body(False)

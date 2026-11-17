@@ -61,23 +61,29 @@ Rules (MAP.md Stage 4):
      options, unknown field, features guards, META guards, keywords
      guards — applies to stamped items unchanged.
     14. Compose cards (the SNAPSHOT carries owner_compose_parent or
-      owner_compose_plain truthy): the <h2> headings of the category
-      EXEMPLAR are REQUIRED
-      in a non-empty DETAIL_TEXT value - a value missing any of them is
+      owner_compose_plain truthy): the FIXED owner-spec block structure
+      is REQUIRED in a non-empty DETAIL_TEXT value — (1) an opening
+      intro <p> naming the product (model designation / brand tokens
+      from the card NAME), (2) a <p class="marked"> note, (3) an
+      <h2>Преимущества</h2> with a <ul>, (4) an <h2>Сферы
+      применения</h2> with a <ul>, (5) a sizes <h2> titled either
+      «Размеры» or «Технические характеристики», (6) the sizes/tech
+      <table> after it (parents only). A value missing any of these is
       a soft flag with reason "compose_missing_sections" and a Russian
-      note listing the actually-missing section names (value kept,
-      never stripped or dropped). The exemplar HTML rides the
-      `exemplar_html` parameter (the validator itself never touches the
-      filesystem); without an exemplar the legacy fixed pair
-      (Преимущества, Сферы применения) applies. Plain-compose cards
+      note listing the actually-missing blocks (value kept, never
+      stripped or dropped). The card NAME rides the `card_name`
+      parameter (None means "no distinctive tokens to check" — the
+      intro <p> itself is still required); it defaults to the snapshot
+      NAME field when the caller passes nothing. Plain-compose cards
       (owner_compose_plain: neutral products with no series) pass
-      require_table_block=False — the exemplar's sizes <h2>+<table>
-      block is optional there (a plain card carries a sizes table only
-      when its own size data exists in the fetched sources); every
-      other <h2> stays required. Companion: rule 10 (no
-      advantages block - the plain-card template) never fires for
-      compose snapshots, where the composer prompt REQUIRES the
-      exemplar's headings.
+      require_table_block=False — the whole sizes block (h2 + table)
+      is optional there (a plain card carries a sizes table only when
+      its own size data exists in the fetched sources); every other
+      block stays required. The category exemplar no longer defines
+      the required set — it is the prompt's style/wording reference
+      only. Companion: rule 10 (no advantages block - the plain-card
+      template) never fires for compose snapshots, where the composer
+      prompt REQUIRES the fixed blocks.
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -515,6 +521,9 @@ def exemplar_section_titles(exemplar_html):
     Returns the display titles (tag-free, whitespace-collapsed,
     original casing), deduplicated case-insensitively in first-seen
     order. Non-string or h2-less input means no titles.
+    Note: the fixed owner spec no longer derives validator requirements
+    from these titles (the exemplar is the style reference only); kept
+    for the make_exemplar cross-check and general use.
     """
     if not isinstance(exemplar_html, str) or not exemplar_html:
         return []
@@ -543,70 +552,171 @@ _TABLE_OPEN_RE = re.compile(r"<table\b", flags=re.IGNORECASE)
 
 
 def _exemplar_table_block_title(exemplar_html):
-    """Title of the exemplar's sizes <h2>+<table> block, or None.
+    """Legacy shim (kept for import compatibility; always None).
 
-    The sizes block is the LAST <h2> when a <table> follows it in the
-    exemplar HTML (the compose convention: sizes heading, then the
-    family size table). A non-string/h2-less exemplar, or a last <h2>
-    with no table after it (a category whose convention ends in prose),
-    means None — nothing is excludable. Pure string op, never raises.
+    The fixed owner spec (2026-11-17) no longer derives any required
+    block from the exemplar, so there is no excludable table title.
+    Pure string op, never raises.
     """
-    if not isinstance(exemplar_html, str) or not exemplar_html:
-        return None
-    matches = list(_H2_RE.finditer(exemplar_html))
-    if not matches:
-        return None
-    if not _TABLE_OPEN_RE.search(exemplar_html[matches[-1].end():]):
-        return None
-    display = _WS_RE.sub(
-        " ", _NBSP_RE.sub(" ", _strip_tags(matches[-1].group(1)))).strip()
-    return display or None
+    return None
 
 
-def _compose_missing_sections(value, exemplar_html=None,
-                              require_table_block=True):
-    """Required compose <h2> headings absent from a DETAIL_TEXT value.
+# Fixed owner-spec compose blocks (owner decision 2026-11-17,
+# supersedes the exemplar-derived required set): the category
+# exemplar is the style and wording reference only, never the block
+# source. Both parents and plain cards require blocks 1-4; the
+# sizes and tech block (5-6) is required for parents and optional
+# for plain cards (require_table_block=False).
+_COMPOSE_SIZES_H2_NORMS = frozenset([
+    "размеры",
+    "технические характеристики",
+])
+_COMPOSE_ADVANTAGES_NEEDLE = "преимуществ"
+_COMPOSE_SPHERES_NEEDLE = "сферы применения"
+_COMPOSE_SIZES_MISSING_NAME = ("Размеры/Технические характеристики")
+_COMPOSE_TABLE_MISSING_NAME = "таблица размеров"
+COMPOSE_INTRO_NAME_MISSING = "в первом абзаце нет названия товара"
+COMPOSE_MARKED_NOTE_MISSING = "нет примечания (marked)"
+# Distinctive NAME tokens: runs with a Latin letter (designations
+# like SVJCR or S20R), with a digit (sizes like 16x180, articles),
+# or all-uppercase Cyrillic words (brand names). Ordinary lowercase
+# words carry no identity and are skipped.
+_COMPOSE_NAME_LATIN_RE = re.compile(r"[A-Za-z]")
+_COMPOSE_NAME_STRIP_CHARS = (" \t\r\n\u00ab\u00bb\u0027\u2019\u2018"
+                              "\u201c\u201d\u201e()[]{}.,;:!?\u2013\u2014-")
+_COMPOSE_NAME_CYRILLIC_UPPER_RE = re.compile("[\u0410-\u042f\u0401]")
+_MARKED_P_RE = re.compile(
+    r"<p\b[^>]*\bclass\s*=\s*[\"'][^\"'\"]*\bmarked\b[^\"'\"]*[\"'][^>]*>"
+    r".*?</p\s*>",
+    re.IGNORECASE | re.DOTALL)
+_P_ELEMENT_RE = re.compile(r"<p\b[^>]*>.*?</p\s*>",
+                           re.IGNORECASE | re.DOTALL)
 
-    Exemplar-driven: when an exemplar HTML string is supplied, the
-    required set is the exemplar's own <h2> titles (order-insensitive,
-    name-normalized compare); the returned missing names are the
-    exemplar's display titles. A supplied-but-h2-less exemplar requires
-    nothing. When require_table_block is False (plain-compose cards:
-    neutral products with no series), the exemplar's LAST sizes
-    <h2>+<table> block is excluded from the required set (a plain card
-    carries a sizes table only when its own size data exists in the
-    fetched sources); all other <h2> sections stay required. Without
-    an exemplar, the legacy fixed pair applies
-    (Преимущества, Сферы применения) — it carries no table block, so
-    the flag changes nothing there. Heading match is
-    case-insensitive on the tag-free heading text.
+
+def compose_card_name(snapshot):
+    """Card NAME field value of a snapshot payload, or None.
+
+    Only a real NAME field counts (identity fallbacks such as
+    card_id are not a product name). The fixed compose intro-name
+    check uses this; callers pass it as card_name.
     """
-    if exemplar_html:
-        required = exemplar_section_titles(exemplar_html)
-        if not required:
-            return []
-        if not require_table_block:
-            table_title = _exemplar_table_block_title(exemplar_html)
-            if table_title:
-                required = [title for title in required
-                            if title.casefold() != table_title.casefold()]
-        present = _detail_h2_norms(value)
-        return [title for title in required
-                if title.casefold() not in present]
-    required = (("\u043f\u0440\u0435\u0438\u043c\u0443\u0449"
-                "\u0435\u0441\u0442\u0432", "Преимущества"),
-                ("\u0441\u0444\u0435\u0440\u044b "
-                 "\u043f\u0440\u0438\u043c\u0435\u043d\u0435\u043d"
-                 "\u0438\u044f", "Сферы применения"))
-    present = set()
-    for match in _H2_RE.finditer(str(value)):
-        heading = _NBSP_RE.sub(" ",
-                               _strip_tags(match.group(1))).casefold()
-        for needle, _name in required:
-            if needle in heading:
-                present.add(needle)
-    return [name for needle, name in required
-            if needle not in present]
+    fields = snapshot.get("fields", []) if isinstance(snapshot, dict) else []
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        if field.get("field_id") != "NAME":
+            continue
+        value = field.get("value")
+        if isinstance(value, bool) or value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return None
+
+
+def _compose_name_tokens(card_name):
+    """Distinctive tokens of the card NAME for the intro-name check.
+
+    Keeps whitespace-separated runs carrying a Latin letter, a digit,
+    or all-uppercase Cyrillic; single characters and ordinary
+    lowercase words are skipped. Returns casefolded tokens without
+    duplicates; non-string or empty input means no tokens.
+    """
+    if not isinstance(card_name, str) or not card_name.strip():
+        return []
+    tokens = []
+    for raw in card_name.split():
+        token = raw.strip(_COMPOSE_NAME_STRIP_CHARS)
+        if len(token) < 2:
+            continue
+        if (_COMPOSE_NAME_LATIN_RE.search(token)
+                or any(ch.isdigit() for ch in token)
+                or (token == token.upper()
+                    and _COMPOSE_NAME_CYRILLIC_UPPER_RE.search(token))):
+            folded = token.casefold()
+            if folded not in tokens:
+                tokens.append(folded)
+    return tokens
+
+
+def _compose_intro_text(value):
+    """Tag-free text of the first <p> when it leads the value.
+
+    Returns None when no <p> element precedes the first <h2> (or the
+    value holds no <p> at all): the fixed-spec intro block is absent
+    then. Never raises.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    first_p = _P_ELEMENT_RE.search(value)
+    if first_p is None:
+        return None
+    first_h2 = _H2_RE.search(value)
+    if first_h2 is not None and first_h2.start() < first_p.start():
+        return None
+    return _strip_tags(first_p.group(0)).strip() or None
+
+
+def _compose_section_ul_present(text, h2_match):
+    """True when a <ul> follows the h2 before the next <h2>."""
+    next_h2 = _H2_RE.search(text, h2_match.end())
+    segment = text[h2_match.end():
+                   next_h2.start() if next_h2 is not None else len(text)]
+    return _UL_RE.search(segment) is not None
+
+
+
+
+def _compose_missing_sections(value, require_table_block=True,
+                              card_name=None):
+    """Missing fixed owner-spec compose blocks in a DETAIL_TEXT value.
+
+    Checks the fixed blocks: (1) an opening intro <p> naming the
+    product (the distinctive NAME tokens in the first paragraph),
+    (2) a <p class="marked"> note, (3) an h2 section on advantages
+    with a <ul>, (4) an h2 section on applications with a <ul>,
+    (5) a sizes h2 titled «Размеры» or «Технические характеристики»,
+    (6) the sizes and tech table after it (parents only;
+    plain-compose cards pass require_table_block=False and skip
+    blocks 5-6). Returns the missing block descriptors in this order
+    (empty means complete). Heading match is case-insensitive on the
+    tag-free heading text; a non-string value counts as fully
+    missing.
+    """
+    missing = []
+    text = value if isinstance(value, str) else ""
+    intro = _compose_intro_text(text)
+    tokens = _compose_name_tokens(card_name)
+    if intro is None or (tokens and not all(token in intro.casefold()
+                                            for token in tokens)):
+        missing.append(COMPOSE_INTRO_NAME_MISSING)
+    if not _MARKED_P_RE.search(text):
+        missing.append(COMPOSE_MARKED_NOTE_MISSING)
+    adv_match = None
+    spheres_match = None
+    sizes_match = None
+    for match in _H2_RE.finditer(text):
+        norm = _norm_h2_title(match.group(1))
+        if adv_match is None and _COMPOSE_ADVANTAGES_NEEDLE in norm:
+            adv_match = match
+        if spheres_match is None and _COMPOSE_SPHERES_NEEDLE in norm:
+            spheres_match = match
+        if sizes_match is None and norm in _COMPOSE_SIZES_H2_NORMS:
+            sizes_match = match
+    if adv_match is None or not _compose_section_ul_present(text,
+                                                            adv_match):
+        missing.append("Преимущества")
+    if spheres_match is None or not _compose_section_ul_present(
+            text, spheres_match):
+        missing.append("Сферы применения")
+    if require_table_block:
+        if sizes_match is None:
+            missing.append(_COMPOSE_SIZES_MISSING_NAME)
+        elif not _TABLE_OPEN_RE.search(text[sizes_match.end():]):
+            missing.append(_COMPOSE_TABLE_MISSING_NAME)
+    return missing
+
 
 
 def _flag_soft(item, reasons, reason, note):
@@ -759,20 +869,22 @@ def _snapshot_id_sets(snapshot):
 
 
 def validate_fill_plan(fill_plan, snapshot=None, profile=None,
-                       exemplar_html=None, require_table_block=True):
+                       require_table_block=True, card_name=None):
     """Validate a fill_plan dict (or bare item list).
 
     Returns {"items": [...], "stripped_locked": [...],
              "dropped": [{"item":..., "reason":...}],
              "forced_review": [{"field_id":..., "reasons":[...]}]}.
 
-    exemplar_html (rule 14 only): the category exemplar's HTML string
-    (or None for the legacy fixed pair); the validator never reads
-    files itself - the caller resolves and passes the content.
+    card_name (rule 14 only): the card NAME for the fixed-spec
+    intro-name check (distinctive tokens must open the first
+    paragraph); None (default) derives it from the snapshot NAME
+    field, and snapshots without a NAME field skip the token
+    check (the intro <p> itself stays required).
     require_table_block (rule 14 only): False for plain-compose cards
-    (neutral products with no series — the exemplar's sizes
-    <h2>+<table> block is optional there, every other <h2> still
-    required); True everywhere else.
+    (neutral products with no series -- the whole sizes block is
+    optional there, every other block stays required);
+    True everywhere else.
     """
     if isinstance(fill_plan, dict):
         raw_items = fill_plan.get("items", [])
@@ -909,12 +1021,17 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None,
                 _flag_soft(item, reasons,
                            DETAIL_TEXT_LIST_CASE_REVIEW_REASON,
                            DETAIL_TEXT_LIST_CASE_REVIEW_NOTE)
-            # Rule 14 (soft flag, never a strip/drop): exemplar-driven
-            # compose blocks. Genuinely absent values never reach this
-            # point (dropped above); non-compose snapshots never match.
+            # Rule 14 (soft flag, never a strip/drop): fixed-spec
+            # compose blocks (intro + marked note + two ul sections
+            # + sizes h2 + table). Genuinely absent values never
+            # reach this point (dropped above); non-compose
+            # snapshots never match.
             if is_compose:
-                missing = _compose_missing_sections(value, exemplar_html,
-                                                    require_table_block)
+                name = card_name if card_name is not None \
+                    else compose_card_name(snapshot)
+                missing = _compose_missing_sections(value,
+                                                    require_table_block,
+                                                    name)
                 if missing:
                     _flag_soft(item, reasons,
                                COMPOSE_SECTIONS_REVIEW_REASON,

@@ -51,11 +51,11 @@ from datetime import datetime, timezone
 
 try:
     from validator import (_compose_missing_sections as _compose_missing,
-                            validate_fill_plan)
+                            compose_card_name, validate_fill_plan)
 except ImportError:  # allow `python3 bridge/host_executor.py` from repo root
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from validator import (_compose_missing_sections as _compose_missing,
-                            validate_fill_plan)
+                            compose_card_name, validate_fill_plan)
 
 try:
     from brand_dict import (BRAND_DICT_FILENAME, attach_brand_ids,
@@ -785,16 +785,27 @@ def parent_composer_instruction(catalog_pdf=None):
         "column above) and one data row per link (designation in <b> in "
         "the first cell). An EXEMPLAR parent description is attached — "
         "the saved real card page for this series (an R/L execution "
-        "variant when the category carries one). Mirror its structure "
-        "EXACTLY: opening intro <p>s, then EVERY <h2> section the "
-        "exemplar contains, in the exemplar's order, with the same "
-        "section titles (h2 text verbatim as in the exemplar); when the "
-        "exemplar ends with a sizes <h2> followed by a <table>, produce "
-        "that sizes table from the family data, preceded by an empty "
+        "variant when the category carries one). The exemplar is the "
+        "STYLE and WORDING reference only (sentence style, list "
+        "phrasing, table formatting — paraphrase facts, never copy "
+        "marketing verbatim, never treat exemplar wording as a fact "
+        "source): the DETAIL_TEXT block structure is FIXED, six blocks "
+        "in this order — (1) opening intro <p> paragraph(s) starting "
+        "with the product name (model designation and/or brand from "
+        "the card NAME) stating what the product is for and where it "
+        "is applied, most important facts first; (2) one marked note "
+        "<p class=\"marked\"> of 1-2 sentences (attention-style or "
+        "safety note, whichever fits the product type); (3) "
+        "<h2>Преимущества</h2> with a bulleted <ul>; (4) <h2>Сферы "
+        "применения</h2> with a bulleted <ul>; (5) ONE of <h2>Размеры"
+        "</h2> or <h2>Технические характеристики</h2> — pick by table "
+        "content (many numeric rows means the first title, mixed "
+        "textual specs mean the second); (6) the sizes/tech table "
+        "REQUIRED from the family data, preceded by an empty "
         "centered <p> (drawing placeholder) immediately before the "
-        "table. A block present in the exemplar but missing from the "
-        "composed DETAIL_TEXT is rejected; every <h2> carries "
-        'style="text-align: justify;".',
+        "table. A fixed "
+        "block missing from the composed DETAIL_TEXT is rejected; "
+        "every <h2> carries style=\"text-align: justify;\".",
         "Missing value on a page: use the manufacturer catalog PDF path "
         "below (search by the designation code) when present; still "
         "missing → GOST/ISO per the category → web search; still missing "
@@ -806,8 +817,8 @@ def parent_composer_instruction(catalog_pdf=None):
         "honest needs_manual_review, never invent.",
         "PLAIN-COMPOSE VARIANT: a card carrying \"compose_mode\": "
         "\"plain\" is a PLAIN product (no series, no modifications) — "
-        "compose it per the same exemplar blocks MINUS the series "
-        "specifics: the sizes <h2>+<table> block is OPTIONAL — include "
+        "compose it per the same fixed six-block structure, series "
+        "specifics dropped: the sizes <h2>+<table> block is OPTIONAL — include "
         "it ONLY when the product's own size/spec data is present in "
         "the fetched sources (then the table plus the empty centered "
         "drawing placeholder before it, as usual); when the data is "
@@ -816,9 +827,10 @@ def parent_composer_instruction(catalog_pdf=None):
         "добавьте вручную». NEVER emit a MOD_TEXT item for "
         "plain-compose cards (no modifications exist). All other "
         "blocks and bans apply unchanged.",
-        "DETAIL_TEXT: intro paragraph(s) in the exemplar's retail style "
-        "(paraphrase, no verbatim marketing) + the size table; length "
-        "consistent with the exemplar (~9000-11000 chars). Then the "
+        "DETAIL_TEXT: the six fixed blocks in order (intro naming the "
+        "product first, marked note, two list sections, sizes h2, "
+        "table); retail style and length follow the exemplar "
+        "(~9000-11000 chars). Then the "
         "other 5 blocks per the existing rules (PROP[468] features, no "
         "sizes; META TITLE = name + 'купить в Москве'; META KEYWORDS; "
         "META DESCRIPTION = name + purpose + material + trailer; "
@@ -2088,15 +2100,19 @@ def _is_plate_note_block(marked_html):
 def required_marked_note(category=None, parent_name=None):
     """The marked block the compose post-process must ensure, or None.
 
-    Reads the category exemplar via compose_exemplar_path (execution-aware
-    for turning-tools: the parent name picks the R/L file): its own
-    plate marked block wins when present (verbatim); else the
-    house-standard MARKED_PLATE_NOTE_HTML (the turning-tools exemplar
-    convention is known to include a marked note). No exemplar file (or
-    an unreadable one, or one with NO marked block at all — i.e. a
-    category whose convention has no marked notes) means None: skip
-    silently, never invent.
+    Turning-tools ONLY (owner decision 2026-11-17): reads the
+    category exemplar via compose_exemplar_path (execution-aware:
+    the parent name picks the R/L file): its own plate marked
+    block wins when present (verbatim); else the house-standard
+    MARKED_PLATE_NOTE_HTML. Every other category returns None --
+    the AGENT authors the category-appropriate marked note there
+    (the validator checks its presence for every category), and no
+    deterministic injection applies. No exemplar file (or an
+    unreadable one, or one with NO marked block at all) means None:
+    skip silently, never invent.
     """
+    if (category or CATEGORY) != "turning-tools":
+        return None
     path = compose_exemplar_path(category or CATEGORY, parent_name)
     if not path:
         return None
@@ -2390,17 +2406,17 @@ def run_photos_stage(request_id, payload, category, manifest):
     return summary
 
 
-def compose_sanity_check(raw_items, exemplar_html=None,
-                          require_table_block=True):
+def compose_sanity_check(raw_items, require_table_block=True,
+                         card_name=None):
     """Sanity verdict for one compose agent output (raw items list).
 
     Returns (complete, item_count, detail_len, missing_sections): INCOMPLETE
     when ANY of — mandatory <h2> blocks missing (rule-14
-    _compose_missing_sections detection, exemplar-driven when an
-    exemplar HTML string is supplied, legacy fixed pair otherwise;
-    plain-compose cards pass require_table_block=False so the
-    exemplar's sizes <h2>+<table> block is not required; reused
-    verbatim — never reimplemented here), raw item count below
+    _compose_missing_sections check of the fixed owner-spec blocks
+    (intro naming the product, marked note, two list sections,
+    sizes h2 + table; plain-compose cards pass
+    require_table_block=False so the sizes block is not required),
+    raw item count below
     COMPOSE_SANITY_MIN_ITEMS, or DETAIL_TEXT value shorter than
     COMPOSE_SANITY_MIN_DETAIL_CHARS. A missing/non-string DETAIL_TEXT
     counts as length 0 with every required section missing. Non-list
@@ -2415,8 +2431,8 @@ def compose_sanity_check(raw_items, exemplar_html=None,
                 detail_value = value
             break
     detail_len = len(detail_value)
-    missing = _compose_missing(detail_value, exemplar_html,
-                               require_table_block)
+    missing = _compose_missing(detail_value, require_table_block,
+                               card_name)
     complete = (not missing
                 and len(items) >= COMPOSE_SANITY_MIN_ITEMS
                 and detail_len >= COMPOSE_SANITY_MIN_DETAIL_CHARS)
@@ -2429,15 +2445,15 @@ def compose_sanity_reason(item_count, detail_len, missing):
             % (item_count, detail_len, ", ".join(missing)))
 
 
-def _best_compose_raw(candidates, exemplar_html=None,
-                       require_table_block=True):
+def _best_compose_raw(candidates, require_table_block=True,
+                        card_name=None):
     """Best raw-items list across attempts (complete beats incomplete,
     then more items, then longer DETAIL_TEXT). Returns one of the
     candidates; None when the list is empty."""
     best, best_key = None, None
     for raw in candidates:
         complete, count, detail_len, _missing = compose_sanity_check(
-            raw, exemplar_html, require_table_block)
+            raw, require_table_block, card_name)
         key = (1 if complete else 0, count, detail_len)
         if best is None or key > best_key:
             best, best_key = raw, key
@@ -2462,22 +2478,6 @@ def process_batch(batch, profile, runner=default_runner, category=None):
     if not batch:
         return outcomes
     attachments = prepare_compose_attachments(batch)
-    # Per-card exemplar HTML for the gate/validator (resolved once per
-    # (category, parent-name) pair): the same file the prompt attaches,
-    # so the gate enforces exactly what the agent was told to mirror.
-    exemplar_cache = {}
-
-    def exemplar_for(batch_item):
-        payload = batch_item.get("payload") \
-            if isinstance(batch_item, dict) else None
-        name = identity_of(payload).get("name") \
-            if isinstance(payload, dict) else None
-        key = (category or CATEGORY, name)
-        if key not in exemplar_cache:
-            exemplar_cache[key] = compose_exemplar_html(category or CATEGORY,
-                                                        name)
-        return exemplar_cache[key]
-
     prompt_file = batch_temp_file()
     try:
         build_batch_file(batch, profile, prompt_file, category)
@@ -2497,7 +2497,7 @@ def process_batch(batch, profile, runner=default_runner, category=None):
             parsed_list.append(attempt_parsed)
             # Compose sanity gate (compose cards — parent and plain; plain
             # cards enter with require_table_block=False, so the
-            # exemplar's sizes block is not required for them): an
+            # sizes block is not required for them): an
             # incomplete compose output routes into the existing retry
             # path as a failed attempt (same in-run retry cap as runner
             # errors).
@@ -2517,8 +2517,9 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         continue
                     complete, count, detail_len, missing = \
                         compose_sanity_check(
-                            raw, exemplar_for(item),
-                            not is_plain_only_compose(payload))
+                            raw,
+                            not is_plain_only_compose(payload),
+                            compose_card_name(payload))
                     if complete:
                         print("executor: compose sanity: ok "
                               "(items=%d, detail_len=%d)"
@@ -2564,8 +2565,9 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         and isinstance(entry.get(rid), list)]
                     if candidates:
                         parsed[rid] = _best_compose_raw(
-                            candidates, exemplar_for(item),
-                            not is_plain_only_compose(payload))
+                            candidates,
+                            not is_plain_only_compose(payload),
+                            compose_card_name(payload))
             if not sanity_complete:
                 # The retry is ALSO incomplete: accept the best attempt
                 # with the existing honest soft-flags (validator marks
@@ -2588,8 +2590,9 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                             continue
                         complete, count, detail_len, _missing = \
                             compose_sanity_check(
-                                raw, exemplar_for(item),
-                                not is_plain_only_compose(payload))
+                                raw,
+                                not is_plain_only_compose(payload),
+                                compose_card_name(payload))
                         if not complete:
                             still.append("items=%d, detail_len=%d"
                                          % (count, detail_len))
@@ -2645,17 +2648,15 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         entry["series_transferred"] = True
             # Validate BEFORE writing: locked stripped, bad items forced
             # into needs_manual_review, empty values dropped. Compose
-            # cards validate against their category exemplar (rule 14);
+            # cards validate the fixed owner-spec blocks (rule 14);
             # plain-compose cards pass require_table_block=False (the
-            # sizes block is optional for them); plain cards pass None
-            # (legacy fixed pair).
+            # sizes block is optional for them).
             _payload = item.get("payload") \
                 if isinstance(item, dict) else {}
             _is_compose = is_compose_card(_payload)
             _is_plain_only = is_plain_only_compose(_payload)
             report = validate_fill_plan(
                 {"items": plan_items}, item["payload"], profile,
-                exemplar_for(item) if _is_compose else None,
                 (not _is_plain_only) if _is_compose else True)
             # Brand ids: a brand-field proposal whose text matches the
             # harvested dictionary gets its numeric element id attached
@@ -2874,7 +2875,6 @@ def revalidate_compose_from_cache(item, profile, category):
         if isinstance(payload, dict) else None
     report = validate_fill_plan(
         {"items": plan_raw}, payload, profile,
-        compose_exemplar_html(category or CATEGORY, _pp_name),
         not is_plain_only_compose(payload))
     try:
         brand_items, brand_attached = attach_brand_ids(

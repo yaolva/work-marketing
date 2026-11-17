@@ -37,8 +37,8 @@ def use_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(hx, "STATUS_DIR", os.path.join(root, "status"))
     monkeypatch.setattr(hx, "SERIES_DIR", os.path.join(root, "series"))
     monkeypatch.setattr(hx, "CATEGORIES_DIR", root)
-    # No-exemplar legacy path: an empty exemplar dir (the real repo
-    # exemplars would otherwise resolve here and enforce their h2s).
+    # Empty exemplar dir (pins the no-attach path; the gate and
+    # the validator no longer read exemplars at all).
     empty_exemplars = os.path.join(root, "exemplars-empty")
     os.makedirs(empty_exemplars, exist_ok=True)
     monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", empty_exemplars)
@@ -99,6 +99,7 @@ def degenerate_items():
 
 def healthy_items():
     body = ("<p>Вводный абзац в стиле exemplara. " + "Текст. " * 400 + "</p>"
+            '<p class="marked">Обратите внимание: соблюдайте режимы.</p>'
             '<h2 style="text-align: justify;">Преимущества</h2>'
             "<ul><li>Прочность.</li><li>Точность.</li></ul>"
             '<h2 style="text-align: justify;">Сферы применения</h2>'
@@ -215,34 +216,28 @@ def test_non_compose_card_gate_never_runs(monkeypatch, tmp_path, capsys):
     assert "compose sanity" not in out
 
 
-# ---- exemplar-plumbed gate (generalized rule 14) ----
+# ---- fixed-spec gate (owner decision 2026-11-17) ----
 
-CUSTOM_EXEMPLAR = (
-    '<p style="text-align: justify;">Intro paragraph.</p>'
-    '<h2 style="text-align: justify;">Характеристики</h2>'
-    '<ul style="text-align: justify;"><li>Прочность.</li></ul>'
-    '<h2 style="text-align: justify;">Размеры</h2>'
-    '<table border="1" cellpadding="1" cellspacing="1" '
-    'style="width: 100%;"><tr><td>8</td></tr></table>'
-)
+MARKED_BLOCK = ('<p class="marked">Обратите внимание: '
+                'соблюдайте режимы.</p>')
 
 
-def custom_items():
-    """Gate-size output for CUSTOM_EXEMPLAR (no legacy h2s at all)."""
-    body = ("<p>Вводный абзац. " + "Текст. " * 400 + "</p>"
-            '<h2 style="text-align: justify;">Характеристики</h2>'
-            "<ul><li>Прочность.</li></ul>"
-            '<h2 style="text-align: justify;">Размеры</h2>'
-            '<table border="1"><tr><td>8</td></tr></table>')
-    assert len(body) > 1500
-    return [
-        item("DETAIL_TEXT", body),
-        item("PROP[468][n0]",
-             "<ul><li>Применяется для работ</li></ul>"),
-        item("IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
-             "Виджет купить в Москве"),
-        item("PROP[506][n0]", "a, b, c, d, e"),
-    ]
+def without_marked(items):
+    """Copy of a gate-passing output with the marked note removed."""
+    out = [dict(entry) for entry in items]
+    out[0] = dict(out[0])
+    out[0]["value"] = out[0]["value"].replace(MARKED_BLOCK, "")
+    return out
+
+
+def without_sizes_block(items):
+    """Copy with the sizes h2 + table removed (plain-shape output)."""
+    out = [dict(entry) for entry in items]
+    out[0] = dict(out[0])
+    value = out[0]["value"]
+    cut = value.index('<h2 style="text-align: justify;">Размеры</h2>')
+    out[0]["value"] = value[:cut]
+    return out
 
 
 def point_exemplar_dir(monkeypatch, tmp_path, files):
@@ -250,44 +245,94 @@ def point_exemplar_dir(monkeypatch, tmp_path, files):
     os.makedirs(exdir, exist_ok=True)
     for name, content in files.items():
         with open(os.path.join(exdir, name), "w",
-                  encoding="utf-8") as f:
+                   encoding="utf-8") as f:
             f.write(content)
     monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
     return exdir
 
 
-def test_gate_direct_with_exemplar_ignores_legacy_pair():
-    """Output with the exemplar's h2s (but no Преимущества/Сферы):
-    complete under the exemplar, incomplete under the legacy pair."""
+def test_gate_direct_fixed_spec_complete():
+    """Fixed-shape output: complete under the default parent rules."""
     complete, count, _detail_len, missing = hx.compose_sanity_check(
-        custom_items(), CUSTOM_EXEMPLAR)
+        healthy_items())
     assert complete is True
     assert missing == []
+
+
+def test_gate_direct_missing_marked_note():
+    """Output without the marked note: incomplete, note named."""
     complete, _count, _detail_len, missing = hx.compose_sanity_check(
-        custom_items())
+        without_marked(healthy_items()))
     assert complete is False
-    assert missing == ["Преимущества", "Сферы применения"]
+    assert missing == ["нет примечания (marked)"]
 
 
-def test_gate_process_batch_passes_category_exemplar(monkeypatch,
-                                                     tmp_path):
-    """End to end: the resolved category exemplar drives the gate and
-    the validator — a custom-healthy output needs no retry and stays
-    free of compose_missing_sections."""
+def test_gate_direct_sizes_title_variant_accepted():
+    """Tekhnicheskie kharakteristiki h2 + table: complete as well."""
+    items = healthy_items()
+    value = items[0]["value"].replace(
+        '<h2 style="text-align: justify;">Размеры</h2>',
+        '<h2 style="text-align: justify;">Технические '
+        'характеристики</h2>')
+    items = [dict(items[0], value=value)] + items[1:]
+    complete, _count, _detail_len, missing = hx.compose_sanity_check(
+        items)
+    assert complete is True
+    assert missing == []
+
+
+def test_gate_direct_plain_skips_sizes_block():
+    """Plain rules: no sizes block is still complete; parent is not."""
+    plain = without_sizes_block(healthy_items())
+    complete, _count, _detail_len, missing = hx.compose_sanity_check(
+        plain, False)
+    assert complete is True and missing == []
+    complete, _count, _detail_len, missing = hx.compose_sanity_check(
+        plain, True)
+    assert complete is False
+    assert missing == ["Размеры/Технические характеристики"]
+
+
+def test_gate_direct_card_name_honored():
+    """The gate checks NAME tokens in the intro when a name is given."""
+    complete, _count, _detail_len, missing = hx.compose_sanity_check(
+        healthy_items(), True, "Резец SVJCR 16х16")
+    assert complete is False
+    assert missing == ["в первом абзаце нет названия товара"]
+    named = [dict(entry) for entry in healthy_items()]
+    named[0] = dict(named[0])
+    named[0]["value"] = (
+        "<p>Резец SVJCR 16х16 для растачивания. "
+        + "Текст. " * 400 + "</p>"
+        + named[0]["value"][named[0]["value"].index(MARKED_BLOCK):])
+    complete, _count, _detail_len, missing = hx.compose_sanity_check(
+        named, True, "Резец SVJCR 16х16")
+    assert complete is True
+    assert missing == []
+
+
+def test_gate_process_batch_ignores_exemplar_file(monkeypatch,
+                                                  tmp_path):
+    """End to end: a foreign-h2 exemplar file no longer drives the
+    gate or the validator — the fixed-healthy output needs no retry
+    and stays free of compose_missing_sections."""
     use_dirs(monkeypatch, tmp_path)
     point_exemplar_dir(monkeypatch, tmp_path,
-                       {"widgets.html": CUSTOM_EXEMPLAR})
+                       {"widgets.html": (
+                           "<p>Intro.</p>"
+                           "<h2>Характеристики</h2><ul><li>x.</li></ul>"
+                           "<h2>Комплектация</h2><ul><li>y.</li></ul>")})
     rid = "900010-widgets"
     outcome_calls = []
 
     def runner(_prompt_file):
         outcome_calls.append(1)
-        return True, json.dumps({rid: custom_items()}), ""
+        return True, json.dumps({rid: healthy_items()}), ""
 
     batch = [{"request_id": rid, "payload": compose_snapshot()}]
     outcomes = hx.process_batch(batch, PROFILE, runner=runner,
                                 category="widgets")
-    assert len(outcome_calls) == 1  # no retry: exemplar-complete
+    assert len(outcome_calls) == 1  # no retry: exemplar-foreign h2s ignored
     assert outcomes[rid]["ok"] is True
     with open(os.path.join(hx.RESULT_DIR, rid + ".json"),
               encoding="utf-8") as f:
@@ -297,22 +342,18 @@ def test_gate_process_batch_passes_category_exemplar(monkeypatch,
     assert "compose_missing_sections" not in reasons
 
 
-def test_gate_process_batch_exemplar_missing_block_retries(monkeypatch,
-                                                           tmp_path):
-    """End to end: output missing an exemplar h2 retries once, then the
-    healthy retry wins (best-attempt selection under the exemplar)."""
+def test_gate_process_batch_missing_block_retries(monkeypatch,
+                                                  tmp_path):
+    """End to end: output missing the marked note retries once, then
+    the healthy retry wins (best-attempt selection)."""
     use_dirs(monkeypatch, tmp_path)
-    point_exemplar_dir(monkeypatch, tmp_path,
-                       {"widgets.html": CUSTOM_EXEMPLAR})
     rid = "900010-widgets-retry"
-    broken = custom_items()
-    broken[0] = item("DETAIL_TEXT",
-                     "<p>Коротко без разделов exemplara.</p>")
+    broken = without_marked(healthy_items())
 
     def runner(_prompt_file):
         attempt = len(calls)
         calls.append(1)
-        return True, json.dumps({rid: [broken, custom_items()][attempt]}), ""
+        return True, json.dumps({rid: [broken, healthy_items()][attempt]}), ""
 
     calls = []
     batch = [{"request_id": rid, "payload": compose_snapshot()}]
@@ -323,4 +364,4 @@ def test_gate_process_batch_exemplar_missing_block_retries(monkeypatch,
     with open(os.path.join(hx.RESULT_DIR, rid + ".json"),
               encoding="utf-8") as f:
         result = json.load(f)
-    assert result["agent_items_raw"] == custom_items()
+    assert result["agent_items_raw"] == healthy_items()

@@ -37,10 +37,12 @@ URLS = ["https://maker.example/p1", "https://maker.example/p2"]
 
 def healthy_compose_items():
     """Gate-passing compose stub output (4 items, long DETAIL_TEXT with
-    both mandatory sections): the sanity gate must NOT retry these."""
+    fixed six blocks): the sanity gate must NOT retry these."""
     body = ("<p>Intro paragraph. " + "Текст. " * 400 + "</p>"
+            '<p class="marked">Обратите внимание: соблюдайте режимы.</p>'
             "<h2>Преимущества</h2><ul><li>Прочность.</li></ul>"
             "<h2>Сферы применения</h2><ul><li>Машиностроение.</li></ul>"
+            "<h2>Размеры</h2>"
             "<table><tr><td>8</td></tr></table>")
     assert len(body) > 1500
 
@@ -81,7 +83,7 @@ def use_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(hx, "SERIES_DIR", os.path.join(root, "series"))
     monkeypatch.setattr(hx, "CATEGORIES_DIR", root)
     # No-exemplar legacy path: an empty exemplar dir (the real repo
-    # exemplars would otherwise resolve here and enforce their h2s).
+    # exemplars would otherwise resolve here for the prompt attach).
     empty_exemplars = os.path.join(root, "exemplars-empty")
     os.makedirs(empty_exemplars, exist_ok=True)
     monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", empty_exemplars)
