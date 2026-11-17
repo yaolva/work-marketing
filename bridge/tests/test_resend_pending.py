@@ -34,6 +34,27 @@ PROFILE = {
 
 URLS = ["https://maker.example/p1", "https://maker.example/p2"]
 
+
+def healthy_compose_items():
+    """Gate-passing compose stub output (4 items, long DETAIL_TEXT with
+    both mandatory sections): the sanity gate must NOT retry these."""
+    body = ("<p>Intro paragraph. " + "Текст. " * 400 + "</p>"
+            "<h2>Преимущества</h2><ul><li>Прочность.</li></ul>"
+            "<h2>Сферы применения</h2><ul><li>Машиностроение.</li></ul>"
+            "<table><tr><td>8</td></tr></table>")
+    assert len(body) > 1500
+
+    def item(field_id, value):
+        return {"field_id": field_id, "label": field_id, "value": value,
+                "source_url": ["https://maker.example/p1"],
+                "confidence": 0.9, "needs_manual_review": False}
+
+    return [item("DETAIL_TEXT", body),
+            item("PROP[468][n0]",
+                 "<ul><li>Применяется для работ</li></ul>"),
+            item("PROP[31][n0]", "13,8"),
+            item("PROP[506][n0]", "a, b, c, d, e")]
+
 SNAPSHOT = {
     "card_id": "900200",
     "fields": [
@@ -191,7 +212,7 @@ def test_resend_newer_mtime_compose_cache_miss_runs_agent(monkeypatch,
         with open(prompt_file, encoding="utf-8") as f:
             doc = json.load(f)
         batch_rid = doc["batch"][0]["request_id"]
-        return True, json.dumps({batch_rid: []}), ""
+        return True, json.dumps({batch_rid: healthy_compose_items()}), ""
 
     summary = hx.run_once(runner=runner)
     assert len(calls) == 1

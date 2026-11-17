@@ -50,10 +50,12 @@ import urllib.request
 from datetime import datetime, timezone
 
 try:
-    from validator import validate_fill_plan
+    from validator import (_compose_missing_sections as _compose_missing,
+                            validate_fill_plan)
 except ImportError:  # allow `python3 bridge/host_executor.py` from repo root
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from validator import validate_fill_plan
+    from validator import (_compose_missing_sections as _compose_missing,
+                            validate_fill_plan)
 
 try:
     from brand_dict import (BRAND_DICT_FILENAME, attach_brand_ids,
@@ -167,6 +169,16 @@ COMPOSE_DIGEST_CHARS = int(os.environ.get("PIPELINE_COMPOSE_DIGEST_CHARS",
 FILLDRAFT_AGENT = os.environ.get("PIPELINE_AGENT", "filldraft")
 MODEL = os.environ.get("PIPELINE_MODEL", "")
 MAX_ATTEMPTS = 2  # first try + exactly one retry
+# Compose sanity gate (degenerate-model-run guard): a compose_parent agent
+# output is INCOMPLETE when any of these holds — fewer than this many raw
+# items (healthy compose yields 6-7 incl the MOD_TEXT sentinel), or the
+# DETAIL_TEXT value shorter than this many chars (healthy ~8000), or any
+# mandatory <h2> block missing (rule-14 detection, reused — never
+# reimplemented here). Env-overridable, never hardcoded inline.
+COMPOSE_SANITY_MIN_ITEMS = int(os.environ.get(
+    "PIPELINE_COMPOSE_SANITY_MIN_ITEMS", "4"))
+COMPOSE_SANITY_MIN_DETAIL_CHARS = int(os.environ.get(
+    "PIPELINE_COMPOSE_SANITY_MIN_DETAIL_CHARS", "1500"))
 WATCH_INTERVAL_S = float(os.environ.get("PIPELINE_WATCH_INTERVAL", "15"))
 # Labels longer than this are extractor chrome (e.g. ~24 KB of admin-menu
 # JS leaking into one real-card label), not identifiers: truncate what the
@@ -2242,6 +2254,54 @@ def run_photos_stage(request_id, payload, category, manifest):
     return summary
 
 
+def compose_sanity_check(raw_items):
+    """Sanity verdict for one compose_parent agent output (raw items list).
+
+    Returns (complete, item_count, detail_len, missing_sections): INCOMPLETE
+    when ANY of — mandatory <h2> blocks missing (rule-14
+    _compose_missing_sections detection, reused verbatim: Преимущества,
+    Сферы применения; no Размеры/table check exists in that helper, so the
+    block check covers just the two), raw item count below
+    COMPOSE_SANITY_MIN_ITEMS, or DETAIL_TEXT value shorter than
+    COMPOSE_SANITY_MIN_DETAIL_CHARS. A missing/non-string DETAIL_TEXT
+    counts as length 0 with both sections missing. Non-list input counts
+    as 0 items. Pure predicate — never raises, never logs.
+    """
+    items = raw_items if isinstance(raw_items, list) else []
+    detail_value = ""
+    for entry in items:
+        if isinstance(entry, dict) and entry.get("field_id") == "DETAIL_TEXT":
+            value = entry.get("value")
+            if isinstance(value, str):
+                detail_value = value
+            break
+    detail_len = len(detail_value)
+    missing = _compose_missing(detail_value)
+    complete = (not missing
+                and len(items) >= COMPOSE_SANITY_MIN_ITEMS
+                and detail_len >= COMPOSE_SANITY_MIN_DETAIL_CHARS)
+    return complete, len(items), detail_len, missing
+
+
+def compose_sanity_reason(item_count, detail_len, missing):
+    """Human-readable reason fragment for an incomplete compose output."""
+    return ("compose incomplete: items=%d, detail_len=%d, missing=[%s]"
+            % (item_count, detail_len, ", ".join(missing)))
+
+
+def _best_compose_raw(candidates):
+    """Best raw-items list across attempts (complete beats incomplete,
+    then more items, then longer DETAIL_TEXT). Returns one of the
+    candidates; None when the list is empty."""
+    best, best_key = None, None
+    for raw in candidates:
+        complete, count, detail_len, _missing = compose_sanity_check(raw)
+        key = (1 if complete else 0, count, detail_len)
+        if best is None or key > best_key:
+            best, best_key = raw, key
+    return best
+
+
 def process_batch(batch, profile, runner=default_runner, category=None):
     """Run one batch; return per-request outcomes.
 
@@ -2263,7 +2323,8 @@ def process_batch(batch, profile, runner=default_runner, category=None):
     prompt_file = batch_temp_file()
     try:
         build_batch_file(batch, profile, prompt_file, category)
-        parsed, error, invocations = None, None, 0
+        parsed_list, parsed, error, invocations = [], None, None, 0
+        sanity_retried, sanity_complete = False, True
         for _attempt in range(MAX_ATTEMPTS):
             invocations += 1
             ok, stdout, err = runner(prompt_file)
@@ -2271,11 +2332,105 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                 error = err
                 continue
             try:
-                parsed = extract_result_object(stdout)
-                error = None
-                break
+                attempt_parsed = extract_result_object(stdout)
             except ValueError as exc:
                 error = "unparseable agent output: %s" % exc
+                continue
+            parsed_list.append(attempt_parsed)
+            # Compose sanity gate (compose_parent cards ONLY — plain cards
+            # never enter this block, zero behavior change for them): an
+            # incomplete compose output routes into the existing retry path
+            # as a failed attempt (same in-run retry cap as runner errors).
+            incomplete = {}
+            if isinstance(attempt_parsed, dict):
+                for item in batch:
+                    rid = item.get("request_id") \
+                        if isinstance(item, dict) else None
+                    payload = item.get("payload") \
+                        if isinstance(item, dict) else None
+                    if not is_compose_parent(payload):
+                        continue
+                    raw = attempt_parsed.get(rid)
+                    if not isinstance(raw, list):
+                        # Missing/non-list items are downstream per-request
+                        # errors (existing path), not a sanity retry.
+                        continue
+                    complete, count, detail_len, missing = \
+                        compose_sanity_check(raw)
+                    if complete:
+                        print("executor: compose sanity: ok "
+                              "(items=%d, detail_len=%d)"
+                              % (count, detail_len), flush=True)
+                    else:
+                        incomplete[rid] = (count, detail_len, missing)
+            if not incomplete:
+                error = None
+                sanity_complete = True
+                break
+            sanity_complete = False
+            reason = "; ".join(compose_sanity_reason(*incomplete[rid])
+                               for rid in sorted(incomplete))
+            if _attempt < MAX_ATTEMPTS - 1:
+                error = reason
+                sanity_retried = True
+                for rid in sorted(incomplete):
+                    count, detail_len, missing = incomplete[rid]
+                    print("executor: compose sanity: incomplete "
+                          "(items=%d, detail_len=%d, missing=[%s]) — "
+                          "retrying"
+                          % (count, detail_len, ", ".join(missing)),
+                          flush=True)
+                continue
+            break
+        if parsed_list:
+            # Fresh attempt wins by default (existing semantics); a compose
+            # card retried for sanity gets the BEST attempt's raw items
+            # per request (a healthy retry replaces the degenerate first
+            # run; two degenerate runs keep the fuller/longer one).
+            parsed = parsed_list[-1]
+            if sanity_retried and isinstance(parsed, dict):
+                for item in batch:
+                    rid = item.get("request_id") \
+                        if isinstance(item, dict) else None
+                    payload = item.get("payload") \
+                        if isinstance(item, dict) else None
+                    if not is_compose_parent(payload):
+                        continue
+                    candidates = [
+                        entry.get(rid) for entry in parsed_list
+                        if isinstance(entry, dict)
+                        and isinstance(entry.get(rid), list)]
+                    if candidates:
+                        parsed[rid] = _best_compose_raw(candidates)
+            if not sanity_complete:
+                # The retry is ALSO incomplete: accept the best attempt
+                # with the existing honest soft-flags (validator marks
+                # compose_missing_sections + needs_manual_review below —
+                # the request stays done, never error), plus a WARNING so
+                # the degenerate case stays visible. Flags travel with the
+                # result, so a re-send revalidation re-serves them, never
+                # a silently-healthy plan.
+                still = []
+                if isinstance(parsed, dict):
+                    for item in batch:
+                        rid = item.get("request_id") \
+                            if isinstance(item, dict) else None
+                        payload = item.get("payload") \
+                            if isinstance(item, dict) else None
+                        if not is_compose_parent(payload):
+                            continue
+                        raw = parsed.get(rid)
+                        if not isinstance(raw, list):
+                            continue
+                        complete, count, detail_len, _missing = \
+                            compose_sanity_check(raw)
+                        if not complete:
+                            still.append("items=%d, detail_len=%d"
+                                         % (count, detail_len))
+                error = None
+                print("executor: WARNING compose incomplete after retry "
+                      "— accepted with manual-review flags (%s)"
+                      % "; ".join(still), flush=True)
         for item in batch:
             rid = item["request_id"]
             outcomes[rid]["invocations"] = invocations

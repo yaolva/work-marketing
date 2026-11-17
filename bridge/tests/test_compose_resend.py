@@ -87,6 +87,28 @@ def snapshot(card_id, urls, compose=True, detail_locked=False):
     return payload
 
 
+def healthy_compose_items():
+    """Gate-passing compose stub output (4 items, long DETAIL_TEXT with
+    both mandatory sections): the sanity gate must NOT retry these."""
+    body = ("<p>Intro paragraph. " + "Текст. " * 400 + "</p>"
+            "<h2>Преимущества</h2><ul><li>Прочность.</li></ul>"
+            "<h2>Сферы применения</h2><ul><li>Машиностроение.</li></ul>"
+            "<table><tr><td>8</td></tr></table>")
+    assert len(body) > 1500
+
+    def item(field_id, value):
+        return {"field_id": field_id, "label": field_id, "value": value,
+                "source_url": ["https://maker.example/p1"],
+                "confidence": 0.9, "needs_manual_review": False}
+
+    return [item("DETAIL_TEXT", body),
+            item("PROP[468][n0]",
+                 "<ul><li>Применяется для токарных работ</li></ul>"),
+            item("IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+                 "Державка купить в Москве"),
+            item("PROP[506][n0]", "a, b, c, d, e")]
+
+
 def drop_request(request_id, payload):
     envelope = {"request_id": request_id,
                 "received_at": "2026-01-01T00:00:00",
@@ -182,7 +204,7 @@ def test_compose_resend_links_differ_runs_agent(monkeypatch, tmp_path):
         with open(prompt_file, encoding="utf-8") as f:
             doc = json.load(f)
         rid = doc["batch"][0]["request_id"]
-        return True, json.dumps({rid: []}), ""
+        return True, json.dumps({rid: healthy_compose_items()}), ""
 
     summary = hx.run_once(runner=runner)
     assert len(calls) == 1
@@ -191,7 +213,8 @@ def test_compose_resend_links_differ_runs_agent(monkeypatch, tmp_path):
     with open(os.path.join(hx.RESULT_DIR, new_rid + ".json"),
               encoding="utf-8") as f:
         result = json.load(f)
-    assert result["fill_plan"]["items"] == []
+    assert "DETAIL_TEXT" in {entry["field_id"]
+                             for entry in result["fill_plan"]["items"]}
 
 
 def test_non_compose_card_never_uses_cache(monkeypatch, tmp_path):
@@ -252,7 +275,7 @@ def test_no_stored_result_runs_agent(monkeypatch, tmp_path):
 
     def runner(prompt_file):
         calls.append(prompt_file)
-        return True, json.dumps({new_rid: []}), ""
+        return True, json.dumps({new_rid: healthy_compose_items()}), ""
 
     summary = hx.run_once(runner=runner)
     assert len(calls) == 1
@@ -329,7 +352,7 @@ def test_compose_fingerprint_mismatch_runs_agent(monkeypatch, tmp_path):
         with open(prompt_file, encoding="utf-8") as f:
             doc = json.load(f)
         rid = doc["batch"][0]["request_id"]
-        return True, json.dumps({rid: []}), ""
+        return True, json.dumps({rid: healthy_compose_items()}), ""
 
     summary = hx.run_once(runner=runner)
     assert len(calls) == 1
@@ -354,7 +377,7 @@ def test_compose_missing_fingerprint_runs_agent(monkeypatch, tmp_path):
         with open(prompt_file, encoding="utf-8") as f:
             doc = json.load(f)
         rid = doc["batch"][0]["request_id"]
-        return True, json.dumps({rid: []}), ""
+        return True, json.dumps({rid: healthy_compose_items()}), ""
 
     summary = hx.run_once(runner=runner)
     assert len(calls) == 1
