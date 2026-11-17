@@ -625,13 +625,15 @@ def compose_exemplar_path(category=None, parent_name=None,
                           exemplar_dir=None):
     """Durable parent-description exemplar for compose cards (host path).
 
-    Turning-tools cards resolve by parent execution: a parent name
-    containing «лев» (case-insensitive) takes turning-tools-L.html,
-    anything else takes turning-tools-R.html; a missing execution file
-    falls through to the legacy chain below. Other categories keep the
-    legacy behavior: slug match first (<category>.html in the exemplar
-    dir), else the newest .html in the dir; absent dir or no .html
-    files means None — the caller simply omits the attach. Never raises.
+    Generalized resolution (single source of truth = the attached
+    exemplar): an execution pair <slug>-R.html / <slug>-L.html wins
+    first for ANY slug carrying one (a parent name containing «лев»
+    case-insensitively takes the -L file, anything else the -R file —
+    the turning-tools convention, now category-generic); a missing
+    wanted execution file falls through to the single <slug>.html;
+    then to the newest .html in the dir (legacy fallback); absent dir
+    or no .html files means None — the caller simply omits the attach.
+    Never raises.
     """
     target = exemplar_dir or COMPOSE_EXEMPLAR_DIR
     if not os.path.isabs(target):
@@ -647,14 +649,16 @@ def compose_exemplar_path(category=None, parent_name=None,
         return None
     slug = re.sub(r"[^A-Za-z0-9_-]+", "_",
                   str(category)).strip("_") if category else ""
-    if slug == "turning-tools":
-        if parent_name and "лев" in str(parent_name).casefold():
-            wanted_exec = "turning-tools-L.html"
-        else:
-            wanted_exec = "turning-tools-R.html"
-        for name in htmls:
-            if name == wanted_exec:
-                return os.path.join(target, name)
+    if slug:
+        pair_files = {slug + "-R.html", slug + "-L.html"}
+        if pair_files & set(htmls):
+            if parent_name and "лев" in str(parent_name).casefold():
+                wanted_exec = slug + "-L.html"
+            else:
+                wanted_exec = slug + "-R.html"
+            for name in htmls:
+                if name == wanted_exec:
+                    return os.path.join(target, name)
     if category:
         wanted = slug + ".html"
         for name in htmls:
@@ -663,6 +667,26 @@ def compose_exemplar_path(category=None, parent_name=None,
     htmls.sort(key=lambda name: os.path.getmtime(os.path.join(target,
                                                               name)))
     return os.path.join(target, htmls[-1])
+
+
+def compose_exemplar_html(category=None, parent_name=None,
+                          exemplar_dir=None):
+    """File content of the resolved compose exemplar, or None.
+
+    Same resolution as compose_exemplar_path (so the prompt attach,
+    the validator and the sanity gate always enforce the same file);
+    the validator/gate stay filesystem-agnostic by receiving this
+    string. Unreadable files and unresolvable categories mean None.
+    Never raises.
+    """
+    path = compose_exemplar_path(category, parent_name, exemplar_dir)
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def parent_composer_instruction(catalog_pdf=None):
@@ -697,17 +721,26 @@ def parent_composer_instruction(catalog_pdf=None):
         'style="width: 100%;"> with a <th> header row (one <th> per '
         "column above) and one data row per link (designation in <b> in "
         "the first cell). An EXEMPLAR parent description is attached — "
-        "mirror its block order and styles EXACTLY (intro paragraph(s), "
-        "note paragraph when the exemplar has one, "
-        "<h2>Расшифровка обозначения</h2> only when the exemplar has "
-        "it, <h2>Преимущества</h2>, <h2>Сферы применения</h2> with a "
-        "5-6 item list, <h2>Размеры</h2>, empty centered placeholder "
-        "paragraph, then the size table); every <h2> carries "
+        "the saved real card page for this series (an R/L execution "
+        "variant when the category carries one). Mirror its structure "
+        "EXACTLY: opening intro <p>s, then EVERY <h2> section the "
+        "exemplar contains, in the exemplar's order, with the same "
+        "section titles (h2 text verbatim as in the exemplar); when the "
+        "exemplar ends with a sizes <h2> followed by a <table>, produce "
+        "that sizes table from the family data, preceded by an empty "
+        "centered <p> (drawing placeholder) immediately before the "
+        "table. A block present in the exemplar but missing from the "
+        "composed DETAIL_TEXT is rejected; every <h2> carries "
         'style="text-align: justify;".',
         "Missing value on a page: use the manufacturer catalog PDF path "
         "below (search by the designation code) when present; still "
         "missing → GOST/ISO per the category → web search; still missing "
         "→ leave the cell EMPTY (never invent).",
+        "When a card carries NO owner links (no attached_files for "
+        "it): FIRST find the series' data online (websearch; official "
+        "manufacturer pages preferred), fetch what is reachable, and "
+        "compose from those; anything unfindable or unverifiable → "
+        "honest needs_manual_review, never invent.",
         "DETAIL_TEXT: intro paragraph(s) in the exemplar's retail style "
         "(paraphrase, no verbatim marketing) + the size table; length "
         "consistent with the exemplar (~9000-11000 chars). Then the "
@@ -1300,7 +1333,13 @@ def _batch_card_entry(item, profile, category):
         exemplar = compose_exemplar_path(category or CATEGORY,
                                          parent_name)
         if exemplar:
+            print("executor: compose card %s exemplar %s"
+                  % (entry.get("card_id"), exemplar), flush=True)
             entry["exemplar_file"] = exemplar
+        else:
+            print("executor: compose card %s no exemplar "
+                  "(no matching file)" % (entry.get("card_id"),),
+                  flush=True)
     attached = item.get("compose_attachments") \
         if isinstance(item, dict) else None
     if isinstance(attached, dict):
@@ -2254,18 +2293,18 @@ def run_photos_stage(request_id, payload, category, manifest):
     return summary
 
 
-def compose_sanity_check(raw_items):
+def compose_sanity_check(raw_items, exemplar_html=None):
     """Sanity verdict for one compose_parent agent output (raw items list).
 
     Returns (complete, item_count, detail_len, missing_sections): INCOMPLETE
     when ANY of — mandatory <h2> blocks missing (rule-14
-    _compose_missing_sections detection, reused verbatim: Преимущества,
-    Сферы применения; no Размеры/table check exists in that helper, so the
-    block check covers just the two), raw item count below
+    _compose_missing_sections detection, exemplar-driven when an
+    exemplar HTML string is supplied, legacy fixed pair otherwise;
+    reused verbatim — never reimplemented here), raw item count below
     COMPOSE_SANITY_MIN_ITEMS, or DETAIL_TEXT value shorter than
     COMPOSE_SANITY_MIN_DETAIL_CHARS. A missing/non-string DETAIL_TEXT
-    counts as length 0 with both sections missing. Non-list input counts
-    as 0 items. Pure predicate — never raises, never logs.
+    counts as length 0 with every required section missing. Non-list
+    input counts as 0 items. Pure predicate — never raises, never logs.
     """
     items = raw_items if isinstance(raw_items, list) else []
     detail_value = ""
@@ -2276,7 +2315,7 @@ def compose_sanity_check(raw_items):
                 detail_value = value
             break
     detail_len = len(detail_value)
-    missing = _compose_missing(detail_value)
+    missing = _compose_missing(detail_value, exemplar_html)
     complete = (not missing
                 and len(items) >= COMPOSE_SANITY_MIN_ITEMS
                 and detail_len >= COMPOSE_SANITY_MIN_DETAIL_CHARS)
@@ -2289,13 +2328,14 @@ def compose_sanity_reason(item_count, detail_len, missing):
             % (item_count, detail_len, ", ".join(missing)))
 
 
-def _best_compose_raw(candidates):
+def _best_compose_raw(candidates, exemplar_html=None):
     """Best raw-items list across attempts (complete beats incomplete,
     then more items, then longer DETAIL_TEXT). Returns one of the
     candidates; None when the list is empty."""
     best, best_key = None, None
     for raw in candidates:
-        complete, count, detail_len, _missing = compose_sanity_check(raw)
+        complete, count, detail_len, _missing = compose_sanity_check(
+            raw, exemplar_html)
         key = (1 if complete else 0, count, detail_len)
         if best is None or key > best_key:
             best, best_key = raw, key
@@ -2320,6 +2360,22 @@ def process_batch(batch, profile, runner=default_runner, category=None):
     if not batch:
         return outcomes
     attachments = prepare_compose_attachments(batch)
+    # Per-card exemplar HTML for the gate/validator (resolved once per
+    # (category, parent-name) pair): the same file the prompt attaches,
+    # so the gate enforces exactly what the agent was told to mirror.
+    exemplar_cache = {}
+
+    def exemplar_for(batch_item):
+        payload = batch_item.get("payload") \
+            if isinstance(batch_item, dict) else None
+        name = identity_of(payload).get("name") \
+            if isinstance(payload, dict) else None
+        key = (category or CATEGORY, name)
+        if key not in exemplar_cache:
+            exemplar_cache[key] = compose_exemplar_html(category or CATEGORY,
+                                                        name)
+        return exemplar_cache[key]
+
     prompt_file = batch_temp_file()
     try:
         build_batch_file(batch, profile, prompt_file, category)
@@ -2356,7 +2412,7 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         # errors (existing path), not a sanity retry.
                         continue
                     complete, count, detail_len, missing = \
-                        compose_sanity_check(raw)
+                        compose_sanity_check(raw, exemplar_for(item))
                     if complete:
                         print("executor: compose sanity: ok "
                               "(items=%d, detail_len=%d)"
@@ -2401,7 +2457,8 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         if isinstance(entry, dict)
                         and isinstance(entry.get(rid), list)]
                     if candidates:
-                        parsed[rid] = _best_compose_raw(candidates)
+                        parsed[rid] = _best_compose_raw(candidates,
+                                                        exemplar_for(item))
             if not sanity_complete:
                 # The retry is ALSO incomplete: accept the best attempt
                 # with the existing honest soft-flags (validator marks
@@ -2423,7 +2480,7 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                         if not isinstance(raw, list):
                             continue
                         complete, count, detail_len, _missing = \
-                            compose_sanity_check(raw)
+                            compose_sanity_check(raw, exemplar_for(item))
                         if not complete:
                             still.append("items=%d, detail_len=%d"
                                          % (count, detail_len))
@@ -2469,9 +2526,16 @@ def process_batch(batch, profile, runner=default_runner, category=None):
                             entry.get("value")):
                         entry["series_transferred"] = True
             # Validate BEFORE writing: locked stripped, bad items forced
-            # into needs_manual_review, empty values dropped.
+            # into needs_manual_review, empty values dropped. Compose
+            # cards validate against their category exemplar (rule 14);
+            # plain cards pass None (legacy fixed pair).
             report = validate_fill_plan({"items": plan_items},
-                                        item["payload"], profile)
+                                        item["payload"], profile,
+                                        exemplar_for(item)
+                                        if is_compose_parent(item.get(
+                                            "payload")
+                                            if isinstance(item, dict)
+                                            else {}) else None)
             # Brand ids: a brand-field proposal whose text matches the
             # harvested dictionary gets its numeric element id attached
             # as value_id for the userscript element-link writer; names
@@ -2679,7 +2743,11 @@ def revalidate_compose_from_cache(item, profile, category):
     raw_items = cached_data.get("agent_items_raw")
     raw_copy = json.loads(json.dumps(raw_items))
     mod_text_value, plan_raw = extract_mod_text(raw_copy)
-    report = validate_fill_plan({"items": plan_raw}, payload, profile)
+    _pp_name = identity_of(payload).get("name") \
+        if isinstance(payload, dict) else None
+    report = validate_fill_plan({"items": plan_raw}, payload, profile,
+                                 compose_exemplar_html(category or CATEGORY,
+                                                       _pp_name))
     try:
         brand_items, brand_attached = attach_brand_ids(
             report["items"],

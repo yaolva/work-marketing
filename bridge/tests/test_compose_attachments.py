@@ -44,6 +44,11 @@ def use_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(hx, "STATUS_DIR", os.path.join(root, "status"))
     monkeypatch.setattr(hx, "SERIES_DIR", os.path.join(root, "series"))
     monkeypatch.setattr(hx, "CATEGORIES_DIR", root)
+    # No-exemplar legacy path: an empty exemplar dir (the real repo
+    # exemplars would otherwise resolve here and enforce their h2s).
+    empty_exemplars = os.path.join(root, "exemplars-empty")
+    os.makedirs(empty_exemplars, exist_ok=True)
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", empty_exemplars)
     monkeypatch.setattr(hx, "REGISTRY_PATH",
                         os.path.join(root, "registry.json"))
     monkeypatch.setattr(hx, "COMPOSE_WORK_PARENT",

@@ -18,6 +18,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from validator import (  # noqa: E402
     COMPOSE_SECTIONS_REVIEW_NOTE,
+    _compose_missing_sections,
+    exemplar_section_titles,
     is_compose_snapshot,
     validate_fill_plan,
 )
@@ -172,3 +174,117 @@ def test_is_compose_snapshot():
     assert is_compose_snapshot({}) is False
     assert is_compose_snapshot(None) is False
     assert is_compose_snapshot("payload") is False
+
+
+# ---- exemplar-driven rule 14 (generalized) ----
+
+CUSTOM_EXEMPLAR = (
+    '<p style="text-align: justify;">Intro paragraph.</p>'
+    '<h2 style="text-align: justify;">Характеристики</h2>'
+    '<ul style="text-align: justify;"><li>Прочность.</li></ul>'
+    '<h2 style="text-align: justify;">Комплектация</h2>'
+    '<ul style="text-align: justify;"><li>Кейс.</li></ul>'
+    '<h2 style="text-align: justify;">Размеры</h2>'
+    '<table border="1"><tr><td>8</td></tr></table>'
+)
+
+
+def custom_value(*sections):
+    """DETAIL_TEXT carrying exactly the named h2 sections + a table."""
+    parts = ['<p style="text-align: justify;">Intro.</p>']
+    for section in sections:
+        parts.append('<h2 style="text-align: justify;">%s</h2>' % section)
+        parts.append('<ul style="text-align: justify;">'
+                     "<li>Item.</li></ul>")
+    parts.append('<table border="1"><tr><td>8</td></tr></table>')
+    return "".join(parts)
+
+
+def test_exemplar_section_titles_in_order_deduped():
+    assert exemplar_section_titles(CUSTOM_EXEMPLAR) == [
+        "Характеристики", "Комплектация", "Размеры"]
+    doubled = CUSTOM_EXEMPLAR + \
+        '<h2 style="text-align: justify;">характеристики</h2>'
+    assert exemplar_section_titles(doubled) == [
+        "Характеристики", "Комплектация", "Размеры"]
+    assert exemplar_section_titles("") == []
+    assert exemplar_section_titles(None) == []
+    assert exemplar_section_titles("<p>No headings.</p>") == []
+
+
+def test_exemplar_missing_names_derived_from_exemplar():
+    """Missing set = exemplar h2s absent from the composed value."""
+    assert _compose_missing_sections(
+        custom_value("Характеристики", "Размеры"),
+        CUSTOM_EXEMPLAR) == ["Комплектация"]
+    assert _compose_missing_sections(
+        custom_value("Размеры"), CUSTOM_EXEMPLAR) == [
+        "Характеристики", "Комплектация"]
+
+
+def test_exemplar_all_present_is_clean_order_insensitive():
+    """Extra composed sections ignored, order does not matter."""
+    value = custom_value("Размеры", "Комплектация", "Характеристики",
+                         "Преимущества")
+    assert _compose_missing_sections(value, CUSTOM_EXEMPLAR) == []
+
+
+def test_exemplar_compare_is_name_normalized():
+    """Case/style-attribute/whitespace variations still match."""
+    value = ('<p>Intro.</p>'
+             '<H2>  характеристики </H2><ul><li>x.</li></ul>'
+             '<h2 style="text-align: justify;">КОМПЛЕКТАЦИЯ</h2>'
+             '<ul><li>y.</li></ul>'
+             '<h2>Размеры</h2><table><tr><td>8</td></tr></table>')
+    assert _compose_missing_sections(value, CUSTOM_EXEMPLAR) == []
+
+
+def test_exemplar_without_h2_requires_nothing():
+    assert _compose_missing_sections("<p>Intro.</p>",
+                                     "<p>No headings.</p>") == []
+
+
+def test_no_exemplar_keeps_legacy_pair():
+    """None/empty exemplar -> the fixed Преимущества/Сферы pair."""
+    assert _compose_missing_sections(intro_sizes_value()) == [
+        "Преимущества", "Сферы применения"]
+    assert _compose_missing_sections(intro_sizes_value(), "") == [
+        "Преимущества", "Сферы применения"]
+    assert _compose_missing_sections(intro_sizes_value(), None) == [
+        "Преимущества", "Сферы применения"]
+
+
+def test_validate_with_exemplar_flags_derived_names():
+    """Rule 14 through validate_fill_plan: note names the derived block."""
+    value = custom_value("Характеристики", "Размеры")
+    result = validate_fill_plan(
+        {"items": [detail_item(value)]},
+        make_snapshot(compose=True), PROFILE,
+        exemplar_html=CUSTOM_EXEMPLAR)
+    assert len(result["items"]) == 1  # kept, not stripped/dropped
+    item = result["items"][0]
+    assert item["needs_manual_review"] is True
+    assert (COMPOSE_SECTIONS_REVIEW_NOTE % "Комплектация") in item["note"]
+    assert result["forced_review"][0]["reasons"] == [
+        "compose_missing_sections"]
+
+
+def test_validate_with_exemplar_all_present_stays_clean():
+    value = custom_value("Характеристики", "Комплектация", "Размеры")
+    result = validate_fill_plan(
+        {"items": [detail_item(value)]},
+        make_snapshot(compose=True), PROFILE,
+        exemplar_html=CUSTOM_EXEMPLAR)
+    assert result["items"][0]["needs_manual_review"] is False
+    assert result["forced_review"] == []
+
+
+def test_validate_legacy_pair_still_applies_without_exemplar():
+    """No exemplar_html kwarg -> old fixed-pair behavior byte-identical."""
+    result = validate_fill_plan(
+        {"items": [detail_item(intro_sizes_value())]},
+        make_snapshot(compose=True), PROFILE)
+    item = result["items"][0]
+    assert item["needs_manual_review"] is True
+    assert (COMPOSE_SECTIONS_REVIEW_NOTE
+            % "Преимущества, Сферы применения") in item["note"]

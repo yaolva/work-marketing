@@ -61,16 +61,17 @@ Rules (MAP.md Stage 4):
      options, unknown field, features guards, META guards, keywords
      guards — applies to stamped items unchanged.
     14. Compose-parent cards (the SNAPSHOT carries owner_compose_parent
-      truthy): the <h2> headings for advantages and applications are
-      REQUIRED in a non-empty DETAIL_TEXT value - a value missing any
-      of them is a soft flag with reason "compose_missing_sections"
-      and a Russian note listing the missing sections (value kept,
-      never stripped or dropped). The designation-key heading is
-      exemplar-conditional (the validator never sees the exemplar),
-      so its absence never fires. Non-compose DETAIL_TEXT is untouched
-      by this rule. Companion: rule 10 (no advantages block - the
-      plain-card template) never fires for compose snapshots, where
-      the composer prompt REQUIRES that heading.
+      truthy): the <h2> headings of the category EXEMPLAR are REQUIRED
+      in a non-empty DETAIL_TEXT value - a value missing any of them is
+      a soft flag with reason "compose_missing_sections" and a Russian
+      note listing the actually-missing section names (value kept,
+      never stripped or dropped). The exemplar HTML rides the
+      `exemplar_html` parameter (the validator itself never touches the
+      filesystem); without an exemplar the legacy fixed pair
+      (Преимущества, Сферы применения) applies. Companion: rule 10 (no
+      advantages block - the plain-card template) never fires for
+      compose snapshots, where the composer prompt REQUIRES the
+      exemplar's headings.
 
 The validator never raises on bad input shapes: unparseable items are
 dropped with a recorded reason. It returns a NEW plan dict; inputs are
@@ -492,15 +493,61 @@ def is_compose_snapshot(snapshot):
             and bool(snapshot.get("owner_compose_parent")))
 
 
-def _compose_missing_sections(value):
+def _norm_h2_title(html_fragment):
+    """Tag-free, whitespace-collapsed, casefolded <h2> title text."""
+    text = _NBSP_RE.sub(" ", _strip_tags(html_fragment))
+    return _WS_RE.sub(" ", text).strip().casefold()
+
+
+def exemplar_section_titles(exemplar_html):
+    """Required <h2> section titles of a compose exemplar, in order.
+
+    Filesystem-agnostic: takes the exemplar HTML string, never a path.
+    Returns the display titles (tag-free, whitespace-collapsed,
+    original casing), deduplicated case-insensitively in first-seen
+    order. Non-string or h2-less input means no titles.
+    """
+    if not isinstance(exemplar_html, str) or not exemplar_html:
+        return []
+    titles, seen = [], set()
+    for match in _H2_RE.finditer(exemplar_html):
+        display = _WS_RE.sub(
+            " ", _NBSP_RE.sub(" ", _strip_tags(match.group(1)))).strip()
+        norm = display.casefold()
+        if norm and norm not in seen:
+            seen.add(norm)
+            titles.append(display)
+    return titles
+
+
+def _detail_h2_norms(value):
+    """Normalized <h2> title set of a DETAIL_TEXT value."""
+    present = set()
+    for match in _H2_RE.finditer(str(value)):
+        norm = _norm_h2_title(match.group(1))
+        if norm:
+            present.add(norm)
+    return present
+
+
+def _compose_missing_sections(value, exemplar_html=None):
     """Required compose <h2> headings absent from a DETAIL_TEXT value.
 
-    Returns the missing display names in checklist order
-    (["Преимущества", "Сферы применения"]). "Расшифровка обозначения" is
-    exemplar-conditional (the validator never sees the exemplar),
-    so its absence never fires. Heading match is case-insensitive
-    on the tag-free heading text.
+    Exemplar-driven: when an exemplar HTML string is supplied, the
+    required set is the exemplar's own <h2> titles (order-insensitive,
+    name-normalized compare); the returned missing names are the
+    exemplar's display titles. A supplied-but-h2-less exemplar requires
+    nothing. Without an exemplar, the legacy fixed pair applies
+    (Преимущества, Сферы применения). Heading match is
+    case-insensitive on the tag-free heading text.
     """
+    if exemplar_html:
+        required = exemplar_section_titles(exemplar_html)
+        if not required:
+            return []
+        present = _detail_h2_norms(value)
+        return [title for title in required
+                if title.casefold() not in present]
     required = (("\u043f\u0440\u0435\u0438\u043c\u0443\u0449"
                 "\u0435\u0441\u0442\u0432", "Преимущества"),
                 ("\u0441\u0444\u0435\u0440\u044b "
@@ -666,12 +713,17 @@ def _snapshot_id_sets(snapshot):
     return ids, keys
 
 
-def validate_fill_plan(fill_plan, snapshot=None, profile=None):
+def validate_fill_plan(fill_plan, snapshot=None, profile=None,
+                       exemplar_html=None):
     """Validate a fill_plan dict (or bare item list).
 
     Returns {"items": [...], "stripped_locked": [...],
              "dropped": [{"item":..., "reason":...}],
              "forced_review": [{"field_id":..., "reasons":[...]}]}.
+
+    exemplar_html (rule 14 only): the category exemplar's HTML string
+    (or None for the legacy fixed pair); the validator never reads
+    files itself - the caller resolves and passes the content.
     """
     if isinstance(fill_plan, dict):
         raw_items = fill_plan.get("items", [])
@@ -808,11 +860,11 @@ def validate_fill_plan(fill_plan, snapshot=None, profile=None):
                 _flag_soft(item, reasons,
                            DETAIL_TEXT_LIST_CASE_REVIEW_REASON,
                            DETAIL_TEXT_LIST_CASE_REVIEW_NOTE)
-            # Rule 14 (soft flag, never a strip/drop): fixed compose
-            # blocks. Genuinely absent values never reach this point
-            # (dropped above); non-compose snapshots never match.
+            # Rule 14 (soft flag, never a strip/drop): exemplar-driven
+            # compose blocks. Genuinely absent values never reach this
+            # point (dropped above); non-compose snapshots never match.
             if is_compose:
-                missing = _compose_missing_sections(value)
+                missing = _compose_missing_sections(value, exemplar_html)
                 if missing:
                     _flag_soft(item, reasons,
                                COMPOSE_SECTIONS_REVIEW_REASON,

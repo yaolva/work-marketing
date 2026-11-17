@@ -103,7 +103,12 @@ Method:
   image; if a digest or image is missing/unreadable for a page → those
   columns needs_manual_review for the affected cells (honest), never
   invent. Only pages with fetch errors in the manifest and no attached
-  files may still be fetched inline. From each page extract the designation code and the
+  files may still be fetched inline. When the card carries NO
+  owner_source_urls (no attached pages at all): FIRST find the
+  series' data online yourself (websearch; official manufacturer
+  pages preferred), fetch what is reachable, and compose from those;
+  anything unfindable or unverifiable → needs_manual_review for the
+  affected cells (honest), never invent. From each page extract the designation code and the
   size specs for the table columns — EXACT column names: Обозначение по
   каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°,
   Применяемая пластина (СМП). Build ONE horizontal table with EXACTLY
@@ -111,45 +116,28 @@ Method:
   <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
   with a <th> header row (one <th> per column above) and one data row
   per link (designation in <b> in the first cell). An EXEMPLAR parent
-  description is attached — it matches this series' execution (R/L):
-  mirror its block order and styles EXACTLY, and mirror its marked-note
+  description is attached — the saved real card page for this series
+  (an R/L execution variant when the category carries one): mirror its
+  block order and styles EXACTLY, and mirror its marked-note
   <p class="marked"> blocks VERBATIM — they are the owner's template
   notes (style/boilerplate, exempt from the paraphrase rule; never fold
   them into the intro, never drop their class="marked").
-  DETAIL_TEXT BLOCK CHECKLIST (MUST — this spec is authoritative even
-  when the exemplar file is missing). The DETAIL_TEXT value is INVALID
-  unless it contains EXACTLY these blocks in this order:
-  (1) 2-4 intro <p style="text-align: justify;">…</p> (tool class +
-  purpose; series-specific execution notes such as left/right hand may
-  be adapted into the intro); then ALWAYS the REQUIRED standalone
-  marked-note block
-  <p style="text-align: justify;" class="marked">Сменные твердосплавные пластины (СМП) в комплект поставки не входят и подбираются отдельно в соответствии с обрабатываемым материалом, геометрией стружколома и режимами резания.</p>
-  — copy this sentence VERBATIM (it is the owner's standard template
-  note: style/boilerplate, exempt from the paraphrase rule; it contains
-  no banned content). It stands as its own block AFTER the last intro
-  <p> and BEFORE the first <h2> (the exemplar position: the exemplar's
-  marked <p class="marked"> block sits between the intro paragraphs and
-  the first heading); NEVER fold its text into an intro paragraph;
-  NEVER drop its class="marked";
-  (2) <h2 style="text-align: justify;">Преимущества</h2> +
-  <ul style="text-align: justify;">…</ul> with 5-6 <li> items;
-  (3) <h2 style="text-align: justify;">Сферы применения</h2> +
-  <ul style="text-align: justify;">…</ul> with 5-6 <li> items;
-  (4) <h2 style="text-align: justify;">Размеры</h2>;
-  (5) ALWAYS the EMPTY placeholder paragraph
-  <p style="text-align: center;"></p> immediately BEFORE the horizontal
-  size table — it stays EMPTY (no text, no <br>, nothing inside; the
-  owner pastes the product drawing/scheme image there);
-  (6) the horizontal size table. <h2
-  style="text-align: justify;">Расшифровка обозначения</h2> +
-  <p style="text-align: justify;">…</p> goes between (1) and (2) when
-  the EXEMPLAR has it, otherwise OMIT it (never an empty heading).
-  Missing any numbered block = the whole DETAIL_TEXT value is rejected
-  by validation — write ALL of them. Content for blocks (2)-(3) comes
-  from the pages/digests (advantages: coating, clamp type,
-  steel-grade handling, precision; applications: внутреннее
-  растачивание, уступы, ЧПУ etc.) — source-backed only, never invented;
-  mirror the exemplar's retail style (paraphrase, no verbatim
+  DETAIL_TEXT BLOCK CHECKLIST (MUST — the attached EXEMPLAR defines the
+  required structure). The DETAIL_TEXT value is INVALID unless it
+  contains: opening intro <p>s, then EVERY <h2> section the exemplar
+  contains, in the exemplar's order, with the same section titles (h2
+  text verbatim as in the exemplar; a list-type section carries its
+  <ul> with 5-6 <li> items as the exemplar shows); when the exemplar
+  ends with a sizes <h2> followed by a <table>, the compose MUST
+  produce that sizes table from the family data, preceded by an empty
+  centered <p> (drawing placeholder) immediately before the table — it
+  stays EMPTY (no text, no <br>, nothing inside; the owner pastes the
+  product drawing/scheme image there). A block present in the exemplar
+  but missing from the composed DETAIL_TEXT = the whole value is
+  rejected by validation — write ALL of them. Content for the sections
+  comes from the pages/digests (or the websearch fallback when no owner
+  pages exist) — source-backed only, never invented; mirror the
+  exemplar's retail style (paraphrase, no verbatim
   marketing). Every <h2> carries style="text-align: justify;". Hard bans for
   the composed DETAIL_TEXT intro (they apply to every composed text
   block alike): FORBIDDEN — any card-referential/meta phrasing
@@ -187,20 +175,20 @@ Method:
   path as provenance-only and never guess values from it; still missing
   → GOST/ISO per the category → web search; still missing → leave the
   cell EMPTY (never invent). Compose DETAIL_TEXT: intro paragraph(s)
-  mirroring the exemplar's block order and retail style (paraphrase, no
+  plus every exemplar section per the BLOCK CHECKLIST above, mirroring
+  the exemplar's block order and retail style (paraphrase, no
   verbatim marketing; the exemplar is a STYLE reference only, never a
   FACT source). Material/body-composition claims are source-backed only:
   words like «сталь», «стальной», «металл» or any material statement MUST
-  be omitted unless one of the FETCHED sources (owner links, catalog)
-  explicitly states the material — do NOT mirror material wording from
-  the exemplar; then the «Размеры» <h2 style="text-align: justify;">
-  (same justify style as the exemplar), then ALWAYS the EMPTY placeholder
-  paragraph <p style="text-align: center;"></p> immediately BEFORE the
-  horizontal size table — it stays EMPTY (no text, no <br>, nothing
-  inside; the owner pastes the product drawing/scheme image there; this
-  mirrors the real parent exemplars where the drawing sits before the
-  table); length consistent with the
-  exemplar (~9000-11000 chars). Then the other 5 blocks per the EXISTING
+  be omitted unless one of the FETCHED sources (owner links, catalog,
+  or the websearch fallback when no owner links exist) explicitly
+  states the material — do NOT mirror material wording from
+  the exemplar; the EMPTY placeholder paragraph
+  <p style="text-align: center;"></p> immediately BEFORE the
+  horizontal size table stays EMPTY (no text, no <br>, nothing
+  inside; the owner pastes the product drawing/scheme image there);
+  length consistent with the
+  exemplar. Then the other 5 blocks per the EXISTING
   rules (PROP[468] features list, no sizes; META TITLE = name + «купить
   в Москве»; META KEYWORDS; META DESCRIPTION = name + purpose (+ material
   ONLY when a fetched source states it) + trailer; PROP[506] keywords, as many as sources support).

@@ -16,6 +16,10 @@ services:
       # Stage 6: host-side self-learning analyzer (tools/) is importable in
       # the container test image so bridge/tests cover it (read-only).
       - ./tools:/app/tools:ro
+      # Compose prompt file (filldraft.md): mounted read-only so the
+      # container test suite can pin the prompt-structure contract and
+      # the prompt fingerprint resolves to the committed file.
+      - ./.opencode:/app/.opencode:ro
       # Tolerates absence: server falls back to Origin-less-only default.
       - ./local.config.json:/app/local.config.json:ro
     # Run as the host user so bind-mounted files stay writable host-side.

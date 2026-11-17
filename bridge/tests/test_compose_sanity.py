@@ -37,6 +37,11 @@ def use_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(hx, "STATUS_DIR", os.path.join(root, "status"))
     monkeypatch.setattr(hx, "SERIES_DIR", os.path.join(root, "series"))
     monkeypatch.setattr(hx, "CATEGORIES_DIR", root)
+    # No-exemplar legacy path: an empty exemplar dir (the real repo
+    # exemplars would otherwise resolve here and enforce their h2s).
+    empty_exemplars = os.path.join(root, "exemplars-empty")
+    os.makedirs(empty_exemplars, exist_ok=True)
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", empty_exemplars)
     monkeypatch.setattr(hx, "REGISTRY_PATH",
                         os.path.join(root, "registry.json"))
     monkeypatch.setattr(hx, "DOCS_DIR", os.path.join(root, "docs"))
@@ -208,3 +213,114 @@ def test_non_compose_card_gate_never_runs(monkeypatch, tmp_path, capsys):
     assert outcomes[rid]["ok"] is True
     out = capsys.readouterr().out
     assert "compose sanity" not in out
+
+
+# ---- exemplar-plumbed gate (generalized rule 14) ----
+
+CUSTOM_EXEMPLAR = (
+    '<p style="text-align: justify;">Intro paragraph.</p>'
+    '<h2 style="text-align: justify;">Характеристики</h2>'
+    '<ul style="text-align: justify;"><li>Прочность.</li></ul>'
+    '<h2 style="text-align: justify;">Размеры</h2>'
+    '<table border="1" cellpadding="1" cellspacing="1" '
+    'style="width: 100%;"><tr><td>8</td></tr></table>'
+)
+
+
+def custom_items():
+    """Gate-size output for CUSTOM_EXEMPLAR (no legacy h2s at all)."""
+    body = ("<p>Вводный абзац. " + "Текст. " * 400 + "</p>"
+            '<h2 style="text-align: justify;">Характеристики</h2>'
+            "<ul><li>Прочность.</li></ul>"
+            '<h2 style="text-align: justify;">Размеры</h2>'
+            '<table border="1"><tr><td>8</td></tr></table>')
+    assert len(body) > 1500
+    return [
+        item("DETAIL_TEXT", body),
+        item("PROP[468][n0]",
+             "<ul><li>Применяется для работ</li></ul>"),
+        item("IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+             "Виджет купить в Москве"),
+        item("PROP[506][n0]", "a, b, c, d, e"),
+    ]
+
+
+def point_exemplar_dir(monkeypatch, tmp_path, files):
+    exdir = str(tmp_path / "ex-custom")
+    os.makedirs(exdir, exist_ok=True)
+    for name, content in files.items():
+        with open(os.path.join(exdir, name), "w",
+                  encoding="utf-8") as f:
+            f.write(content)
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    return exdir
+
+
+def test_gate_direct_with_exemplar_ignores_legacy_pair():
+    """Output with the exemplar's h2s (but no Преимущества/Сферы):
+    complete under the exemplar, incomplete under the legacy pair."""
+    complete, count, _detail_len, missing = hx.compose_sanity_check(
+        custom_items(), CUSTOM_EXEMPLAR)
+    assert complete is True
+    assert missing == []
+    complete, _count, _detail_len, missing = hx.compose_sanity_check(
+        custom_items())
+    assert complete is False
+    assert missing == ["Преимущества", "Сферы применения"]
+
+
+def test_gate_process_batch_passes_category_exemplar(monkeypatch,
+                                                     tmp_path):
+    """End to end: the resolved category exemplar drives the gate and
+    the validator — a custom-healthy output needs no retry and stays
+    free of compose_missing_sections."""
+    use_dirs(monkeypatch, tmp_path)
+    point_exemplar_dir(monkeypatch, tmp_path,
+                       {"widgets.html": CUSTOM_EXEMPLAR})
+    rid = "900010-widgets"
+    outcome_calls = []
+
+    def runner(_prompt_file):
+        outcome_calls.append(1)
+        return True, json.dumps({rid: custom_items()}), ""
+
+    batch = [{"request_id": rid, "payload": compose_snapshot()}]
+    outcomes = hx.process_batch(batch, PROFILE, runner=runner,
+                                category="widgets")
+    assert len(outcome_calls) == 1  # no retry: exemplar-complete
+    assert outcomes[rid]["ok"] is True
+    with open(os.path.join(hx.RESULT_DIR, rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    reasons = [reason for entry in result["validation"]["forced_review"]
+               for reason in entry["reasons"]]
+    assert "compose_missing_sections" not in reasons
+
+
+def test_gate_process_batch_exemplar_missing_block_retries(monkeypatch,
+                                                           tmp_path):
+    """End to end: output missing an exemplar h2 retries once, then the
+    healthy retry wins (best-attempt selection under the exemplar)."""
+    use_dirs(monkeypatch, tmp_path)
+    point_exemplar_dir(monkeypatch, tmp_path,
+                       {"widgets.html": CUSTOM_EXEMPLAR})
+    rid = "900010-widgets-retry"
+    broken = custom_items()
+    broken[0] = item("DETAIL_TEXT",
+                     "<p>Коротко без разделов exemplara.</p>")
+
+    def runner(_prompt_file):
+        attempt = len(calls)
+        calls.append(1)
+        return True, json.dumps({rid: [broken, custom_items()][attempt]}), ""
+
+    calls = []
+    batch = [{"request_id": rid, "payload": compose_snapshot()}]
+    outcomes = hx.process_batch(batch, PROFILE, runner=runner,
+                                category="widgets")
+    assert len(calls) == 2
+    assert outcomes[rid]["ok"] is True
+    with open(os.path.join(hx.RESULT_DIR, rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    assert result["agent_items_raw"] == custom_items()

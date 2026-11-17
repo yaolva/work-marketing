@@ -344,3 +344,118 @@ def test_required_marked_note_is_execution_aware(monkeypatch, tmp_path):
     assert hx.required_marked_note("turning-tools",
                                    "Резец SVJCR правый") == \
         hx.MARKED_PLATE_NOTE_HTML
+
+
+# ---- generic category resolution (any slug, not just turning-tools) ----
+
+def _write_pair_files(exdir, slug, with_r=True, with_l=True,
+                      with_base=False):
+    if with_r:
+        with open(os.path.join(exdir, slug + "-R.html"), "w",
+                  encoding="utf-8") as f:
+            f.write("<p>right %s</p>" % slug)
+    if with_l:
+        with open(os.path.join(exdir, slug + "-L.html"), "w",
+                  encoding="utf-8") as f:
+            f.write("<p>left %s</p>" % slug)
+    if with_base:
+        with open(os.path.join(exdir, slug + ".html"), "w",
+                  encoding="utf-8") as f:
+            f.write("<p>base %s</p>" % slug)
+
+
+def _exdir_generic(monkeypatch, tmp_path, slug, **kwargs):
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    _write_pair_files(exdir, slug, **kwargs)
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    return exdir
+
+
+def test_generic_pair_split_by_parent_name(monkeypatch, tmp_path):
+    """Any category's -R/-L pair splits on «лев» exactly like turning."""
+    exdir = _exdir_generic(monkeypatch, tmp_path, "drills")
+    assert hx.compose_exemplar_path("drills", "Сверло левое исполнение") == \
+        os.path.join(exdir, "drills-L.html")
+    assert hx.compose_exemplar_path("drills", "Сверло правое") == \
+        os.path.join(exdir, "drills-R.html")
+    assert hx.compose_exemplar_path("drills", None) == \
+        os.path.join(exdir, "drills-R.html")
+
+
+def test_generic_pair_missing_wanted_falls_to_base(monkeypatch, tmp_path):
+    """Wanted execution file absent -> single <slug>.html (legacy)."""
+    exdir = _exdir_generic(monkeypatch, tmp_path, "clamps",
+                           with_l=False, with_base=True)
+    assert hx.compose_exemplar_path("clamps", "Хомут левый") == \
+        os.path.join(exdir, "clamps.html")
+
+
+def test_generic_single_file_category(monkeypatch, tmp_path):
+    """No pair files -> single <slug>.html, parent name ignored."""
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    _write_exemplar(os.path.join(exdir, "chemistry.html"))
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    assert hx.compose_exemplar_path("chemistry", "Кислота левая") == \
+        os.path.join(exdir, "chemistry.html")
+
+
+def test_generic_lone_variant_still_splits(monkeypatch, tmp_path):
+    """Only <slug>-L exists: лев names resolve, others fall through."""
+    exdir = _exdir_generic(monkeypatch, tmp_path, "cutting",
+                           with_r=False)
+    assert hx.compose_exemplar_path("cutting", "Фреза левая") == \
+        os.path.join(exdir, "cutting-L.html")
+    # No R file and no base file: newest fallback (chain preserved).
+    assert hx.compose_exemplar_path("cutting", "Фреза правая") == \
+        os.path.join(exdir, "cutting-L.html")
+
+
+def test_unknown_slug_keeps_newest_fallback(monkeypatch, tmp_path):
+    """Unknown category with unrelated files: newest .html (preserved)."""
+    exdir = str(tmp_path / "exemplars")
+    os.makedirs(exdir)
+    old = os.path.join(exdir, "aaa.html")
+    new = os.path.join(exdir, "zzz.html")
+    _write_exemplar(old)
+    _write_exemplar(new)
+    os.utime(old, (1700000000, 1700000000))
+    os.utime(new, (1700000001, 1700000001))
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR", exdir)
+    assert hx.compose_exemplar_path("no-such-category") == new
+
+
+def test_compose_exemplar_html_content_and_none(monkeypatch, tmp_path):
+    """Content string for a resolved file; None when unresolvable."""
+    exdir = _exdir_generic(monkeypatch, tmp_path, "drills")
+    html = hx.compose_exemplar_html("drills", "Сверло")
+    assert isinstance(html, str) and "right drills" in html
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR",
+                        str(tmp_path / "no-such-dir"))
+    assert hx.compose_exemplar_html("drills", "Сверло") is None
+    assert hx.compose_exemplar_html(None) is None
+
+
+def test_batch_entry_logs_resolved_exemplar(monkeypatch, tmp_path, capsys):
+    """One log line per compose card: resolved path (or no-exemplar)."""
+    exdir = _exdir_generic(monkeypatch, tmp_path, "turning-tools",
+                           with_base=True)
+    dest = str(tmp_path / "batch.json")
+    hx.build_batch_file(
+        [{"request_id": "rid-log",
+          "payload": _compose_payload_with_name(
+              "Резец расточной SVJCR правый")}],
+        PROFILE, dest, category="turning-tools")
+    out = capsys.readouterr().out
+    assert "exemplar %s" % os.path.join(exdir,
+                                        "turning-tools-R.html") in out
+
+    monkeypatch.setattr(hx, "COMPOSE_EXEMPLAR_DIR",
+                        str(tmp_path / "no-such-dir"))
+    dest = str(tmp_path / "batch2.json")
+    hx.build_batch_file(
+        [{"request_id": "rid-log2",
+          "payload": _compose_payload_with_name("Резец SVJCR")}],
+        PROFILE, dest, category="turning-tools")
+    assert "no exemplar" in capsys.readouterr().out
