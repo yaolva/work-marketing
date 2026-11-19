@@ -57,7 +57,9 @@ def healthy_compose_items():
             "<h2>Преимущества</h2><ul><li>Прочность.</li></ul>"
             "<h2>Сферы применения</h2><ul><li>Машиностроение.</li></ul>"
             "<h2>Размеры</h2>"
-            "<table><tr><td>8</td></tr></table>")
+            "<table><tr><th>Обозначение</th></tr>"
+            "<tr><td>A1</td></tr><tr><td>A2</td></tr>"
+            "<tr><td>A3</td></tr></table>")
     assert len(body) > 1500
 
     def item(field_id, value):
@@ -160,9 +162,17 @@ def test_compose_entry_carries_flag_and_instruction(tmp_path):
     block = doc["parent_composer_instruction"]
     assert "PARENT-COMPOSER MODE" in block
     assert "ONE row of the size table" in block
-    for column in ("Обозначение по каталогу", "Ød, мм", "H, мм",
-                   "Применяемая пластина (СМП)"):
-        assert column in block
+    # Data-driven series table (owner decision 2026-11-19): the family
+    # columns come from the fetched sources, never a fixed set.
+    for sentence in ("never a fixed column set",
+                    "FORMATTING hint only",
+                    "never invent rows",
+                    "principal dimension value(s) verbatim"):
+        assert sentence in block, sentence
+    for marker in ("Обозначение по каталогу", "Ød, мм", "H, мм",
+                   "Применяемая пластина (СМП)", "ALL 9 table",
+                   "first table row's WxL"):
+        assert marker not in block, marker
 
 
 def test_compose_false_and_absent_are_byte_identical(tmp_path):

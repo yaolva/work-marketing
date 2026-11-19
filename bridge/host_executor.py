@@ -183,6 +183,12 @@ COMPOSE_SANITY_MIN_ITEMS = int(os.environ.get(
     "PIPELINE_COMPOSE_SANITY_MIN_ITEMS", "4"))
 COMPOSE_SANITY_MIN_DETAIL_CHARS = int(os.environ.get(
     "PIPELINE_COMPOSE_SANITY_MIN_DETAIL_CHARS", "1500"))
+# Compose sanity gate (parent cards): the series/characteristics table in
+# the composed DETAIL_TEXT must hold at least this many data rows (<tr>
+# minus the header row). A parent with linked modifications is expected
+# to yield >= 3 rows; fewer means the agent dropped family variants.
+COMPOSE_SANITY_MIN_TABLE_ROWS = int(os.environ.get(
+    "PIPELINE_COMPOSE_SANITY_MIN_TABLE_ROWS", "3"))
 WATCH_INTERVAL_S = float(os.environ.get("PIPELINE_WATCH_INTERVAL", "15"))
 # Labels longer than this are extractor chrome (e.g. ~24 KB of admin-menu
 # JS leaking into one real-card label), not identifiers: truncate what the
@@ -764,30 +770,39 @@ def parent_composer_instruction(catalog_pdf=None):
         "contain nav remnants, judge context) + catalog-screenshot images "
         "are ATTACHED to this invocation (--file flags; the manifest maps "
         "each page url to its files) — READ the attached files directly "
-        "(no webfetch needed for these pages); extract each page's "
-        "designation and ALL 9 table columns: the page DIGEST text "
-        "carries Обозначение/Ød/L/insert, the page IMAGE (catalog "
-        "screenshot) carries H, l, S, ØD min, α — read the image rows "
-        "carefully; cross-check designation/Ød/L between digest and "
+        "(no webfetch needed for these pages). The series/characteristics "
+        "table: columns = the designation/key column + the characteristic "
+        "columns that the family's OWN fetched sources actually provide "
+        "(use the family's own labels — never a fixed column set; "
+        "different product types have different dimensions: slings have "
+        "length/load/hook type, cutting tools have geometry angles, "
+        "etc.). The page DIGEST text and the catalog-screenshot IMAGE "
+        "complement each other — read the image rows carefully; "
+        "cross-check designation and key dimensions between digest and "
         "image; if a digest or image is missing/unreadable for a page → "
-        "those columns needs_manual_review (honest), never invent. Pages "
+        "those cells needs_manual_review (honest), never invent. Pages "
         "with fetch errors in the manifest and no attached files may "
         "still be fetched inline.",
         "Identical catalog images are deduplicated: read each unique "
         "image ONCE and map its rows to every page that references it.",
-        "From each page extract the designation code and the size specs "
-        "for the table columns, EXACT column names: Обозначение по "
-        "каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°, "
-        "Применяемая пластина (СМП). Build ONE horizontal table with "
+        "From each page extract the designation code and the size/spec "
+        "values for the family's own columns (one table row per link). "
+        "For a PARENT compose the table MUST include every family "
+        "variant the sources show — a parent with linked modifications "
+        "is expected to yield >= 3 data rows; if the sources show "
+        "fewer, flag needs_manual_review honestly (never invent rows). "
+        "Build ONE horizontal table with "
         "EXACTLY this opening tag: "
         '<table border="1" cellpadding="1" cellspacing="1" '
         'style="width: 100%;"> with a <th> header row (one <th> per '
-        "column above) and one data row per link (designation in <b> in "
+        "family column above) and one data row per link (designation in <b> in "
         "the first cell). An EXEMPLAR parent description is attached — "
         "the saved real card page for this series (an R/L execution "
         "variant when the category carries one). The exemplar is the "
         "STYLE and WORDING reference only (sentence style, list "
-        "phrasing, table formatting — paraphrase facts, never copy "
+        "phrasing, table formatting — the attached exemplar's table is a "
+        "FORMATTING hint only (border/alignment), never a column "
+        "template; paraphrase facts, never copy "
         "marketing verbatim, never treat exemplar wording as a fact "
         "source): the DETAIL_TEXT block structure is FIXED, six blocks "
         "in this order — (1) opening intro <p> paragraph(s) starting "
@@ -837,7 +852,10 @@ def parent_composer_instruction(catalog_pdf=None):
         "PROP[506] keywords) plus ONE extra MOD_TEXT item (short "
         "modification text, NOT a card field: one <p> paragraph, 7-8 "
         "sentences, per-modification angle, no brand/sizes/material/META "
-        "trailer; size as the first table row's WxL; its FIRST sentence "
+        "trailer; the size fragment = the first table row's principal "
+        "dimension value(s) verbatim from the composed table (e.g. tool "
+        "WхL, sling length/diameter) — never a fixed WxL pattern; its "
+        "FIRST sentence "
         "MUST name the series designation taken from the card NAME "
         "(e.g. «Серия SVUCL объединяет…» style); NO stray Latin/English "
         "words inside Russian text — designation codes (SVUCL, SVJCR…), "
@@ -1994,6 +2012,30 @@ _EMPTY_CENTERED_P_RE = re.compile(
     r"[\"'][^>]*>\s*</p\s*>\s*$",
     flags=re.IGNORECASE | re.DOTALL)
 _TABLE_OPEN_RE = re.compile(r"<table\b", flags=re.IGNORECASE)
+_TABLE_CLOSE_RE = re.compile(r"</table\s*>", flags=re.IGNORECASE)
+_TR_OPEN_RE = re.compile(r"<tr\b", flags=re.IGNORECASE)
+
+
+def compose_table_data_rows(detail_html):
+    """Data-row count of the compose's main table (first <table>).
+
+    Counts <tr> openings minus one header row (the compose spec always
+    carries a <th> header row); a missing table or a header-only table
+    counts as 0 rows. Non-string input counts as 0. Pure predicate —
+    never raises, never logs.
+    """
+    if not isinstance(detail_html, str) or not detail_html:
+        return 0
+    match = _TABLE_OPEN_RE.search(detail_html)
+    if match is None:
+        return 0
+    close = _TABLE_CLOSE_RE.search(detail_html, match.start())
+    table = detail_html[match.start():close.end()] \
+        if close is not None else detail_html[match.start():]
+    tr_count = len(_TR_OPEN_RE.findall(table))
+    if tr_count <= 0:
+        return 0
+    return max(0, tr_count - 1)
 
 
 def inject_drawing_placeholder(detail_html):
@@ -2418,7 +2460,12 @@ def compose_sanity_check(raw_items, require_table_block=True,
     require_table_block=False so the sizes block is not required),
     raw item count below
     COMPOSE_SANITY_MIN_ITEMS, or DETAIL_TEXT value shorter than
-    COMPOSE_SANITY_MIN_DETAIL_CHARS. A missing/non-string DETAIL_TEXT
+    COMPOSE_SANITY_MIN_DETAIL_CHARS. Parent-compose cards (the default
+    require_table_block=True path) additionally need at least
+    COMPOSE_SANITY_MIN_TABLE_ROWS data rows in the DETAIL_TEXT table
+    (a parent with linked modifications is expected to yield >= 3
+    rows; fewer means the agent dropped family variants). A
+    missing/non-string DETAIL_TEXT
     counts as length 0 with every required section missing. Non-list
     input counts as 0 items. Pure predicate — never raises, never logs.
     """
@@ -2433,6 +2480,12 @@ def compose_sanity_check(raw_items, require_table_block=True,
     detail_len = len(detail_value)
     missing = _compose_missing(detail_value, require_table_block,
                                card_name)
+    if require_table_block:
+        table_rows = compose_table_data_rows(detail_value)
+        if table_rows < COMPOSE_SANITY_MIN_TABLE_ROWS:
+            missing = list(missing) + [
+                "compose table rows=%d (need >=%d)"
+                % (table_rows, COMPOSE_SANITY_MIN_TABLE_ROWS)]
     complete = (not missing
                 and len(items) >= COMPOSE_SANITY_MIN_ITEMS
                 and detail_len >= COMPOSE_SANITY_MIN_DETAIL_CHARS)
@@ -2497,7 +2550,8 @@ def process_batch(batch, profile, runner=default_runner, category=None):
             parsed_list.append(attempt_parsed)
             # Compose sanity gate (compose cards — parent and plain; plain
             # cards enter with require_table_block=False, so the
-            # sizes block is not required for them): an
+            # sizes block is not required for them — and the table-row
+            # check is skipped there too): an
             # incomplete compose output routes into the existing retry
             # path as a failed attempt (same in-run retry cap as runner
             # errors).

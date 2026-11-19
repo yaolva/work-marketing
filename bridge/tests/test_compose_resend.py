@@ -100,7 +100,9 @@ def healthy_compose_items():
             "<h2>Преимущества</h2><ul><li>Прочность.</li></ul>"
             "<h2>Сферы применения</h2><ul><li>Машиностроение.</li></ul>"
             "<h2>Размеры</h2>"
-            "<table><tr><td>8</td></tr></table>")
+            "<table><tr><th>Обозначение</th></tr>"
+            "<tr><td>A1</td></tr><tr><td>A2</td></tr>"
+            "<tr><td>A3</td></tr></table>")
     assert len(body) > 1500
 
     def item(field_id, value):

@@ -100,30 +100,38 @@ Method:
   may contain nav remnants, judge context) + catalog-screenshot images
   are ATTACHED to this invocation (the manifest maps each page url to
   its files) — READ the attached files directly (no webfetch needed for
-  these pages); extract each page's designation and ALL 9 table
-  columns: the page DIGEST text carries Обозначение/Ød/L/insert, the
-  page IMAGE (catalog screenshot) carries H, l, S, ØD min, α — read the
-  image rows carefully; cross-check designation/Ød/L between digest and
-  image; if a digest or image is missing/unreadable for a page → those
-  columns needs_manual_review for the affected cells (honest), never
-  invent. Only pages with fetch errors in the manifest and no attached
+  these pages); the series/characteristics table: columns = the
+  designation/key column + the characteristic columns that the
+  family's OWN fetched sources actually provide (use the family's own
+  labels — never a fixed column set; different product types have
+  different dimensions: slings have length/load/hook type, cutting
+  tools have geometry angles, etc.). The page DIGEST text and the
+  catalog-screenshot IMAGE complement each other — read the image rows
+  carefully; cross-check designation and key dimensions between digest
+  and image; if a digest or image is missing/unreadable for a page →
+  those cells needs_manual_review for the affected cells (honest),
+  never invent. Only pages with fetch errors in the manifest and no attached
   files may still be fetched inline. When the card carries NO
   owner_source_urls (no attached pages at all): FIRST find the
   series' data online yourself (websearch; official manufacturer
   pages preferred), fetch what is reachable, and compose from those;
   anything unfindable or unverifiable → needs_manual_review for the
   affected cells (honest), never invent. From each page extract the designation code and the
-  size specs for the table columns — EXACT column names: Обозначение по
-  каталогу, Ød, мм, H, мм, L, мм, l, мм, S, мм, ØD min, мм, α°,
-  Применяемая пластина (СМП). Build ONE horizontal table with EXACTLY
+  size/spec values for the family's own columns (one table row per
+  link). For a PARENT compose the table MUST include every family
+  variant the sources show — a parent with linked modifications is
+  expected to yield ≥3 data rows; if the sources show fewer, flag
+  needs_manual_review honestly (never invent rows). Build ONE horizontal table with EXACTLY
   this opening tag:
   <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
-  with a <th> header row (one <th> per column above) and one data row
+  with a <th> header row (one <th> per family column above) and one data row
   per link (designation in <b> in the first cell). An EXEMPLAR parent
   description is attached — the saved real card page for this series
   (an R/L execution variant when the category carries one): it is the
   STYLE and WORDING reference only (sentence style, list phrasing,
-  table formatting — paraphrase facts, never copy marketing verbatim,
+  table formatting — the attached exemplar's table is a FORMATTING
+  hint only (border/alignment), never a column template; paraphrase
+  facts, never copy marketing verbatim,
   never treat exemplar wording as a fact source), NOT the block
   source.
   DETAIL_TEXT BLOCK CHECKLIST (MUST — fixed 6-block owner structure
@@ -215,8 +223,8 @@ Method:
   Content rules for the value: ONE <p style="text-align: justify;">
   paragraph, 7-8 sentences, concise, no fluff. The sentences MUST NOT
   repeat or paraphrase the parent DETAIL_TEXT sentences — different
-  wording and a per-modification angle (designation/size, insert fixing,
-  seating standard, application, CNC use, shank treatment). Hard bans: NO
+  wording and a per-modification angle (designation/size, mounting or
+  fixing details, applicable standards, application, use conditions). Hard bans: NO
   brand/manufacturer mentions («Русский Инструмент», «РИ» or any other);
   NO card-referential phrasing; NO size-range announcements (sizes live
   only in the table); NO material claims (no «сталь»/«стальной» or any
@@ -226,9 +234,10 @@ Method:
   notes about the OTHER execution): state only THIS product's own execution
   as a fact, NEVER that the OTHER execution (правое/левое) also exists in
   the series; NO «купить в Москве» and NO phone numbers (that
-  trailer is META only). The size is written as the FIRST series row's
-  «WхL» (first table row: designation last token / Ød / L — e.g.
-  «10х125 мм»). Plain Russian retail style. Its FIRST sentence MUST
+  trailer is META only). The size fragment is the first table row's
+  principal dimension value(s) verbatim from the composed table
+  (e.g. tool WхL like «10х125 мм», sling length/diameter) — never a
+  fixed WxL pattern. Plain Russian retail style. Its FIRST sentence MUST
   name the series designation taken from the card NAME (e.g.
   «Серия SVUCL объединяет…» style). NO stray Latin/English words
   inside Russian text — designation codes (SVUCL, SVJCR…),

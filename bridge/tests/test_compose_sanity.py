@@ -6,6 +6,7 @@ No network: `opencode run` is replaced by stub runners.
 
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -105,7 +106,9 @@ def healthy_items():
             '<h2 style="text-align: justify;">Сферы применения</h2>'
             "<ul><li>Машиностроение.</li><li>Ремонт.</li></ul>"
             '<h2 style="text-align: justify;">Размеры</h2>'
-            '<table border="1"><tr><td>8</td></tr></table>')
+            '<table border="1"><tr><th>Обозначение</th></tr>'
+            "<tr><td>A1</td></tr><tr><td>A2</td></tr>"
+            "<tr><td>A3</td></tr></table>")
     assert len(body) > 1500
     return [
         item("DETAIL_TEXT", body),
@@ -251,6 +254,95 @@ def point_exemplar_dir(monkeypatch, tmp_path, files):
     return exdir
 
 
+# ---- parent table row-count gate (owner decision 2026-11-19) ----
+
+THREE_ROW_TABLE = ('<table border="1"><tr><th>Обозначение</th></tr>'
+                   "<tr><td>B1</td></tr><tr><td>B2</td></tr>"
+                   "<tr><td>B3</td></tr></table>")
+ONE_ROW_TABLE = ("<table border=\"1\"><tr><th>Обозначение</th></tr>"
+                 "<tr><td>B1</td></tr></table>")
+
+
+def with_table(items, table_html):
+    """Copy of a gate-passing output with the DETAIL_TEXT table swapped."""
+    out = [dict(entry) for entry in items]
+    out[0] = dict(out[0])
+    out[0]["value"] = re.sub(r"<table.*?</table>", table_html,
+                             out[0]["value"], count=1, flags=re.DOTALL)
+    return out
+
+
+def test_table_data_rows_counts_header_minus_one():
+    assert hx.compose_table_data_rows("<p>no table</p>") == 0
+    assert hx.compose_table_data_rows("") == 0
+    assert hx.compose_table_data_rows(None) == 0
+    assert hx.compose_table_data_rows(
+        "<table><tr><th>col</th></tr></table>") == 0
+    assert hx.compose_table_data_rows(ONE_ROW_TABLE) == 1
+    assert hx.compose_table_data_rows(THREE_ROW_TABLE) == 3
+    assert hx.compose_table_data_rows(
+        "<TABLE><TR><TD>x</TD></TR><TR><TD>y</TD></TR></TABLE>") == 1
+
+
+def test_gate_direct_parent_row_shortage_named():
+    """Parent output with 1 data row: incomplete, rows named."""
+    items = with_table(healthy_items(), ONE_ROW_TABLE)
+    complete, count, _detail_len, missing = hx.compose_sanity_check(items)
+    assert complete is False
+    assert "compose table rows=1 (need >=3)" in missing
+
+
+def test_gate_direct_plain_ignores_row_count():
+    """Plain output with a 1-row table: complete (table optional)."""
+    items = with_table(healthy_items(), ONE_ROW_TABLE)
+    complete, _count, _detail_len, missing = hx.compose_sanity_check(
+        items, False)
+    assert complete is True and missing == []
+
+
+def test_gate_rows_first_attempt_then_healthy_retries_once(
+        monkeypatch, tmp_path, capsys):
+    """(e) 1-row first attempt + healthy retry: 2 invocations, best wins."""
+    use_dirs(monkeypatch, tmp_path)
+    rid = "900010-gate-e"
+    outcomes, calls = run_batch(rid, compose_snapshot(),
+                                [with_table(healthy_items(), ONE_ROW_TABLE),
+                                 healthy_items()])
+    assert len(calls) == 2
+    assert outcomes[rid]["ok"] is True
+    assert outcomes[rid]["invocations"] == 2
+    with open(os.path.join(hx.RESULT_DIR, rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    assert result["agent_items_raw"] == healthy_items()
+    out = capsys.readouterr().out
+    assert "compose table rows=1 (need >=3)" in out
+    assert "retrying" in out
+
+
+def test_gate_rows_degenerate_twice_accepted_with_flags(
+        monkeypatch, tmp_path, capsys):
+    """(f) 1-row twice: 2 invocations, accepted (not error) with flags."""
+    use_dirs(monkeypatch, tmp_path)
+    rid = "900010-gate-f"
+    thin = without_marked(with_table(healthy_items(), ONE_ROW_TABLE))
+    outcomes, calls = run_batch(rid, compose_snapshot(), [thin, thin])
+    assert len(calls) == 2
+    assert outcomes[rid]["ok"] is True
+    assert os.path.isfile(os.path.join(hx.RESULT_DIR, rid + ".json"))
+    with open(os.path.join(hx.RESULT_DIR, rid + ".json"),
+              encoding="utf-8") as f:
+        result = json.load(f)
+    assert result["agent_items_raw"] == thin
+    reasons = [reason for entry in result["validation"]["forced_review"]
+               for reason in entry["reasons"]]
+    assert "compose_missing_sections" in reasons
+    out = capsys.readouterr().out
+    assert "compose table rows=1 (need >=3)" in out
+    assert "compose incomplete after retry" in out
+    assert "WARNING" in out
+
+
 def test_gate_direct_fixed_spec_complete():
     """Fixed-shape output: complete under the default parent rules."""
     complete, count, _detail_len, missing = hx.compose_sanity_check(
@@ -290,7 +382,8 @@ def test_gate_direct_plain_skips_sizes_block():
     complete, _count, _detail_len, missing = hx.compose_sanity_check(
         plain, True)
     assert complete is False
-    assert missing == ["Размеры/Технические характеристики"]
+    assert missing == ["Размеры/Технические характеристики",
+                       "compose table rows=0 (need >=3)"]
 
 
 def test_gate_direct_card_name_honored():

@@ -310,7 +310,9 @@ def test_gate_plain_vs_parent_table_requirement():
     assert complete is True and missing == []
     complete, count, detail_len, missing = hx.compose_sanity_check(
         items, True)
-    assert complete is False and missing == ["Размеры/Технические характеристики"]
+    assert complete is False and missing == [
+        "Размеры/Технические характеристики",
+        "compose table rows=0 (need >=3)"]
 
 
 def run_batch(rid, payload, scripts):

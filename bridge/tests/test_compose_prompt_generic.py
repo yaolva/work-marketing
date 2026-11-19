@@ -83,6 +83,36 @@ def test_filldraft_compose_checklist_is_fixed_spec():
         assert marker not in region, marker
 
 
+# Data-driven series table (owner decision 2026-11-19): no product
+# type may hardcode its columns into the compose prompt.
+DATA_DRIVEN_SENTENCES = [
+    "never a fixed column set",
+    "FORMATTING hint only",
+    "never invent rows",
+    "principal dimension value(s) verbatim",
+]
+
+NINE_COLUMN_MARKERS = [
+    "ALL 9 table",
+    "Ød, мм",
+    "Применяемая пластина",
+    "first table row: designation last token",
+]
+
+
+def test_filldraft_compose_table_is_data_driven():
+    text = read_filldraft()
+    region = compose_region(text)
+    for sentence in DATA_DRIVEN_SENTENCES:
+        if sentence == "principal dimension value(s) verbatim":
+            # Lives in the MOD_TEXT block (past the compose_region end).
+            assert sentence in text, sentence
+            continue
+        assert sentence in region, sentence
+    for marker in NINE_COLUMN_MARKERS:
+        assert marker not in text, marker
+
+
 def test_batch_instruction_checklist_is_fixed_spec():
     block = hx.parent_composer_instruction()
     for sentence in ("STYLE and WORDING reference only",
@@ -101,4 +131,18 @@ def test_batch_instruction_checklist_is_fixed_spec():
                    "h2 text verbatim",
                    "same exemplar blocks",
                    "specifics: the sizes"):
+        assert marker not in block, marker
+
+
+def test_batch_instruction_table_is_data_driven():
+    block = hx.parent_composer_instruction()
+    for sentence in ("never a fixed column set",
+                     "FORMATTING hint only",
+                     "never invent rows",
+                     "principal dimension value(s) verbatim"):
+        assert sentence in block, sentence
+    for marker in ("ALL 9 table",
+                   "Ød, мм",
+                   "Применяемая пластина",
+                   "first table row's WxL"):
         assert marker not in block, marker
