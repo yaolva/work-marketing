@@ -70,7 +70,11 @@ Method:
   thin). When NO owner URLs are present, behave exactly as today.
 - Series fill (modifications by analogy): when a batch card carries a
   "series" block, it is a modification card to be filled BY ANALOGY
-  with the reference card using the matched table row. NAME: replicate
+  with the reference card using the matched table row. When a series
+  block is attached it is the PRIMARY data source for this card
+  together with the reference card — do NOT websearch for series
+  cards; fill from the block, the parent snapshot and the reference.
+  NAME: replicate
   the reference NAME pattern, swapping in the values that differ
   between the reference row and this row (size/code tokens) — if the
   analogy is ambiguous, propose your best guess AND

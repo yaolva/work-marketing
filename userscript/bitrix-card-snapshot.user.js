@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.38
+// @version      1.3.39
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,18 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.39 changelog (merged-header parent tables, local mod-master):
+// modmParseParentSizes now treats the consecutive leading all-<th> rows
+// as the header block (was: first <tr> only): colspan repeats the header
+// text across the spanned slots, rowspan carries the label down, and each
+// data column label combines its stack top-down ('Грузоподъемность, т —
+// Прямой подъем (1 т)'; rowspan-only columns keep the single label). Data
+// rows = remaining <tr> rows holding <td> cells (data colspan repeats the
+// cell text; mid-table all-<th> rows are skipped as structure). Without
+// this the second header row counted as data: its ГОСТ cells are
+// code-like, key detection picked that column, the article gate skipped
+// all real rows → 'Таблица размеров не распознана: строк 1 (нужно ≥3)'
+// on the sling parent. Single-header tables parse exactly as before.
 // v1.3.38 changelog (plain composer, userscript-only):
 // neutral («нейтральные товары», no series/modifications) cards get the
 // same compose-quality path as parents: a second toggle
@@ -4002,10 +4014,19 @@
 
   // v1.3.16: column-agnostic parse of the parent DETAIL_TEXT size table.
   // The LARGEST outermost table with >= MODM_TABLE_MIN_ROWS data rows wins
-  // (no header-keyword check — any columns work). Header row = first tr
-  // (original texts kept for display/tokens and stored as cells keys); the
-  // key column comes from modmDetectKeyColumn (bridge series_fill.py
-  // parity). Each row = { key, cells, keyLike } (+ keyRaw when whitespace
+  // (no header-keyword check — any columns work). v1.3.39: the header
+  // block = the consecutive leading all-<th> rows (merged two-level
+  // headers with colspan/rowspan); colspan repeats the header text across
+  // the spanned slots, rowspan carries the label down for the spanned
+  // rows, and each data column label combines its stack top-down with
+  // ' — ' (rowspan-only columns keep the single label). When the first
+  // row holds <td> the legacy single-first-row header stays. Data rows =
+  // the remaining <tr> rows holding <td> cells (data colspan repeats the
+  // cell text; rowspan in data rows is ignored); mid-table all-<th> rows
+  // are structure (sub-headers) and skipped silently. Header texts are
+  // kept verbatim for display/tokens and stored as cells keys; the key
+  // column comes from modmDetectKeyColumn (bridge series_fill.py parity).
+  // Each row = { key, cells, keyLike } (+ keyRaw when whitespace
   // normalization changed the key, + keyHeader). Skip rules: empty key ->
   // skipped («пустой ключ»); the article regex gates ONLY code-like keys.
   // Returns { rows, skipped, skippedDetails, reason, headers, keyCol,
@@ -4074,27 +4095,122 @@
       // entity-encoded markup surviving modmDecodeEntities.
       return modmStripTags(td.textContent || '').replace(/\s+/g, ' ').trim();
     }
-    // Largest table by data-row count (header = first tr).
+    function cellTag(el) {
+      try { return String(el.tagName || '').toLowerCase(); }
+      catch (e) { return ''; }
+    }
+    function spanNum(el, attr) {
+      // v1.3.39: colspan/rowspan read (merged header cells). Non-numeric,
+      // missing or <1 -> 1; capped so a hostile value cannot blow up the
+      // grid.
+      var n = 0;
+      try { n = parseInt(el.getAttribute(attr), 10); } catch (e) { n = 0; }
+      if (isNaN(n) || n < 1) { return 1; }
+      return n > 50 ? 50 : n;
+    }
+    function headerBlockLen(table, own) {
+      // v1.3.39: consecutive leading all-<th> rows (at least one cell).
+      // A first row holding <td> (or an empty row) ends the block at 0 —
+      // the caller then keeps the legacy single-first-row header.
+      var n = 0;
+      for (var i = 0; i < own.length; i++) {
+        var cells = ownCells(table, own[i]);
+        if (!cells.length) { break; }
+        var allTh = true;
+        for (var j = 0; j < cells.length; j++) {
+          if (cellTag(cells[j]) !== 'th') { allTh = false; break; }
+        }
+        if (!allTh) { break; }
+        n++;
+      }
+      return n;
+    }
+    function modmCombineHeaderStacks(descs) {
+      // v1.3.39: descs[r] = [{text, colspan, rowspan}] per header-block
+      // row -> one combined label per data column. colspan repeats the
+      // text across the spanned slots; rowspan carries the label down
+      // (tracked in pending[] as remaining future rows); each column's
+      // stack combines top-down with ' — ' (empties and adjacent
+      // duplicates dropped, so rowspan-only columns keep one label).
+      // Malformed overlaps (a span landing on a carried slot) resolve in
+      // favour of the new cell — editor tables never do this.
+      var stacks = [];
+      var pending = [];
+      var r, i, c, k;
+      for (r = 0; r < descs.length; r++) {
+        var occupied = [];
+        for (c = 0; c < pending.length; c++) {
+          occupied.push(pending[c] > 0);
+          if (pending[c] > 0) { pending[c]--; }
+        }
+        c = 0;
+        var rowCells = descs[r];
+        for (i = 0; i < rowCells.length; i++) {
+          while (c < occupied.length && occupied[c]) { c++; }
+          var cs = rowCells[i].colspan > 1 ? rowCells[i].colspan : 1;
+          var rs = rowCells[i].rowspan > 1 ? rowCells[i].rowspan : 1;
+          var tx = rowCells[i].text || '';
+          for (k = 0; k < cs; k++) {
+            var cc = c + k;
+            while (stacks.length <= cc) { stacks.push([]); }
+            while (pending.length <= cc) { pending.push(0); }
+            while (occupied.length <= cc) { occupied.push(false); }
+            if (tx) { stacks[cc].push(tx); }
+            if (rs > 1) { pending[cc] = rs - 1; }
+          }
+          c += cs;
+        }
+      }
+      var out = [];
+      for (c = 0; c < stacks.length; c++) {
+        var parts = [];
+        for (i = 0; i < stacks[c].length; i++) {
+          var p = stacks[c][i];
+          if (p && (parts.length === 0 ||
+              parts[parts.length - 1] !== p)) {
+            parts.push(p);
+          }
+        }
+        out.push(parts.join(' — '));
+      }
+      return out;
+    }
+    // Largest table by data-row count. v1.3.39: the header block (leading
+    // all-<th> rows) never counts as data.
     var best = null;
     var bestOwn = null;
+    var bestHeadLen = 0;
     var bestCount = -1;
     for (t = 0; t < tables.length; t++) {
       var own = ownTrs(tables[t]);
-      var dataCount = own.length > 0 ? own.length - 1 : 0;
+      var headLen = own.length > 0 ? headerBlockLen(tables[t], own) : 0;
+      var dataCount = own.length - (headLen > 0 ? headLen : 1);
+      if (dataCount < 0) { dataCount = 0; }
       if (dataCount >= MODM_TABLE_MIN_ROWS && dataCount > bestCount) {
         best = tables[t];
         bestOwn = own;
+        bestHeadLen = headLen;
         bestCount = dataCount;
       }
     }
     if (!best || !bestOwn) { return emptyResult(); }
-    var headOwn = ownCells(best, bestOwn[0]);
-    if (!headOwn.length) { return emptyResult(); }
-    var headers = [];
-    var hi;
-    for (hi = 0; hi < headOwn.length; hi++) {
-      var ht = cellStr(headOwn[hi]);
-      headers.push(ht !== '' ? ht : ('Колонка ' + (hi + 1)));
+    var firstDataIdx = bestHeadLen > 0 ? bestHeadLen : 1;
+    var headDescs = [];
+    var hr, hi;
+    for (hr = 0; hr < firstDataIdx && hr < bestOwn.length; hr++) {
+      var hCells = ownCells(best, bestOwn[hr]);
+      var oneRow = [];
+      for (hi = 0; hi < hCells.length; hi++) {
+        oneRow.push({ text: cellStr(hCells[hi]),
+                      colspan: spanNum(hCells[hi], 'colspan'),
+                      rowspan: spanNum(hCells[hi], 'rowspan') });
+      }
+      headDescs.push(oneRow);
+    }
+    var headers = modmCombineHeaderStacks(headDescs);
+    if (!headers.length) { return emptyResult(); }
+    for (hi = 0; hi < headers.length; hi++) {
+      if (!headers[hi]) { headers[hi] = 'Колонка ' + (hi + 1); }
     }
     // De-duplicate verbatim headers so the cells map stays lossless.
     var seenHeaders = {};
@@ -4110,11 +4226,26 @@
     var width = headers.length;
     var data = [];
     var dr;
-    for (dr = 1; dr < bestOwn.length; dr++) {
+    for (dr = firstDataIdx; dr < bestOwn.length; dr++) {
       var tds = ownCells(best, bestOwn[dr]);
+      // v1.3.39: mid-table all-<th> rows are structure (sub-headers), not
+      // data — skipped silently (never counted, never gated). A data row
+      // led by a row-header <th> still counts: it holds <td> cells.
+      var hasTd = false;
+      var hasAny = false;
+      for (var qi = 0; qi < tds.length; qi++) {
+        hasAny = true;
+        if (cellTag(tds[qi]) === 'td') { hasTd = true; break; }
+      }
+      if (hasAny && !hasTd) { continue; }
       var rowArr = [];
       for (var ci = 0; ci < tds.length; ci++) {
-        rowArr.push(cellStr(tds[ci]));
+        // v1.3.39: data colspan repeats the cell text so columns stay
+        // aligned under an expanded header (rowspan in data rows is
+        // ignored — vanishingly rare, never silently carried).
+        var dcs = spanNum(tds[ci], 'colspan');
+        var dtx = cellStr(tds[ci]);
+        for (var di = 0; di < dcs; di++) { rowArr.push(dtx); }
       }
       while (rowArr.length < width) { rowArr.push(''); }
       data.push(rowArr);
@@ -4129,7 +4260,8 @@
       var keyRaw = data[r][keyCol] || '';
       if (!keyRaw) {
         skipped++;
-        skippedDetails.push({ row: r + 2, reason: 'пустой ключ', article: '' });
+        // v1.3.39: sheet row = header block + 1-based data index.
+        skippedDetails.push({ row: firstDataIdx + r + 1, reason: 'пустой ключ', article: '' });
         continue;
       }
       var key = keyRaw;
@@ -4141,7 +4273,7 @@
         var keyNorm = modmNormArticle(keyRaw);
         if (!MODM_ARTICLE_RE.test(keyNorm)) {
           skipped++;
-          skippedDetails.push({ row: r + 2, reason: 'артикул не код (4–24 знаков после удаления пробелов, минимум 2 цифры)', article: keyRaw });
+          skippedDetails.push({ row: firstDataIdx + r + 1, reason: 'артикул не код (4–24 знаков после удаления пробелов, минимум 2 цифры)', article: keyRaw });
           continue;
         }
         key = keyNorm;
