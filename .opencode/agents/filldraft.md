@@ -82,7 +82,14 @@ Method:
   reference description; swap size/code values; build the vertical
   «Размеры» table from ALL series headers for the matched row
   (generic — do NOT keyword-match column names; copy the reference's
-  table style). PROP fields: copy the reference's values for
+  table style). The mod's size table keeps the REFERENCE card's table
+  structure: fill its rows from (a) the mod NAME tokens where the row
+  label matches (e.g. «Грузоподъемность» -> the «1,0т»-style token
+  from the NAME; «рабочая длина»/«длина» -> the «2м»-style token),
+  and (b) the matched series row's columns for the remaining rows.
+  Match the series row by the NAME's numbers against the series key
+  column; a row you cannot fill from NAME or the series row ->
+  honest needs_manual_review, never invented. PROP fields: copy the reference's values for
   variant-independent fields; size/code-dependent props take the
   matched row's values (key column value -> articul-type field when
   present). Cite nothing new: values transferred from the owner's

@@ -6,6 +6,7 @@ No network: `opencode run` is replaced by stub runners.
 
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -164,6 +165,97 @@ def test_code_like_port_matches_userscript_semantics():
     assert sf.is_code_like("TR200-220M12HDR41") is True
     assert sf.is_code_like("M8") is False  # too short
     assert sf.is_code_like("no-digits-here") is False
+
+
+FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "fixtures")
+
+
+def load_fixture(name):
+    with open(os.path.join(FIXTURE_DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_parse_two_level_merged_header_slings_shape():
+    tables = sf.parse_html_tables(
+        load_fixture("slings-two-level-header.html"))
+    assert len(tables) == 1
+    table = tables[0]
+    assert table["headers"] == [
+        "Load, t — Straight (1 t)",
+        "Load, t — Choker (0,8 t)",
+        "Load, t — Basket (2 t)",
+        "Length L, m",
+        "Rope dia, mm — GOST A",
+        "Rope dia, mm — GOST B",
+        "Rope dia, mm — GOST C",
+        "Loop, mm",
+    ]
+    # The second header row is structure, not data: 18 rows, not 19.
+    assert len(table["rows"]) == 18
+    assert table["rows"][0][0] == "0,25"
+    assert table["rows"][-1][0] == "20,0"
+    assert all(len(row) >= 8 for row in table["rows"])
+    # Generic load column: not code-like, first >= 50% non-empty.
+    assert sf.detect_key_column(table) == 0
+
+
+def test_parse_single_header_mid_table_subheader_skipped():
+    html = (
+        "<table><tbody>"
+        "<tr><th>Code</th><th>Size</th></tr>"
+        "<tr><td>A1024</td><td>10</td></tr>"
+        '<tr><th colspan="2">Group B</th></tr>'
+        '<tr><td>B2048X</td><td colspan="2">20</td></tr>'
+        "</tbody></table>"
+    )
+    tables = sf.parse_html_tables(html)
+    assert len(tables) == 1
+    table = tables[0]
+    assert table["headers"] == ["Code", "Size"]
+    assert [row[0] for row in table["rows"]] == ["A1024", "B2048X"]
+    # Data colspan repeats the cell text under the expanded header.
+    assert table["rows"][1][1] == "20" and table["rows"][1][2] == "20"
+    assert sf.detect_key_column(table) == 0
+
+
+def test_parse_header_dedup_and_blank_fallback():
+    html = (
+        "<table><tbody>"
+        "<tr><th>Code</th><th>Code</th><th></th></tr>"
+        "<tr><td>A1024</td><td>x</td><td>y</td></tr>"
+        "<tr><td>B2048X</td><td>x</td><td>y</td></tr>"
+        "<tr><td>C4096-7</td><td>x</td><td>y</td></tr>"
+        "</tbody></table>"
+    )
+    table = sf.parse_html_tables(html)[0]
+    assert table["headers"] == ["Code", "Code (2)", "Колонка 3"]
+    assert len(table["rows"]) == 3
+
+
+_FILLDRAFT_CANDIDATES = (
+    hx.COMPOSE_PROMPT_PATH,
+    "/app/.opencode/agents/filldraft.md",
+    os.path.join(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__)))),
+        ".opencode", "agents", "filldraft.md"),
+)
+
+
+def read_filldraft():
+    for path in _FILLDRAFT_CANDIDATES:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                return handle.read()
+        except OSError:
+            continue
+    raise AssertionError("filldraft.md not found in any known location")
+
+
+def test_filldraft_series_mod_table_rule():
+    text = re.sub(r"\s+", " ", read_filldraft())
+    assert "keeps the REFERENCE card's table structure" in text
+    assert "Match the series row by the NAME's numbers " \
+        "against the series key" in text
 
 
 # ---- executor pairing ----

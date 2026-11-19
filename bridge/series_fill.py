@@ -48,8 +48,10 @@ class _TableParser(HTMLParser):
     """Tolerant outermost-table parser (attrs/styles/nested tags/nbsp).
 
     Nested <table> tags inside a cell are ignored as structure (their
-    text still lands in the cell). Rows are lists of cell strings;
-    short rows are padded with "" so column indexing is always safe.
+    text still lands in the cell). Rows are lists of cell dicts
+    {"text", "tag", "colspan", "rowspan"} (tag is "td"/"th", spans are
+    ints >= 1 capped the way the userscript caps them); short rows are
+    padded with "" at conversion time so column indexing stays safe.
     """
 
     def __init__(self, max_tables=DEFAULT_MAX_TABLES,
@@ -60,7 +62,7 @@ class _TableParser(HTMLParser):
         self.max_rows = max_rows
         self.max_cells = max_cells
         self.max_cell_chars = max_cell_chars
-        self.tables = []  # list of {"rows": [[cell, ...], ...]}
+        self.tables = []  # list of {"rows": [[cell-dict, ...], ...]}
         self._depth = 0
         self._current = None
         self._row = None
@@ -80,7 +82,18 @@ class _TableParser(HTMLParser):
         elif name in ("td", "th"):
             if self._depth == 1 and self._row is not None \
                     and len(self._row) < self.max_cells:
-                self._cell = []
+                attr_map = {}
+                try:
+                    for key, value in attrs:
+                        attr_map[str(key).lower()] = value
+                except (TypeError, ValueError):
+                    attr_map = {}
+                self._cell = {
+                    "text": [],
+                    "tag": name,
+                    "colspan": _parse_span(attr_map.get("colspan")),
+                    "rowspan": _parse_span(attr_map.get("rowspan")),
+                }
 
     def handle_endtag(self, tag):
         name = tag.lower()
@@ -90,8 +103,13 @@ class _TableParser(HTMLParser):
             self._depth = max(0, self._depth - 1)
         elif name in ("td", "th"):
             if self._cell is not None and self._row is not None:
-                self._row.append(_clean_cell("".join(self._cell),
-                                             self.max_cell_chars))
+                self._row.append({
+                    "text": _clean_cell("".join(self._cell["text"]),
+                                        self.max_cell_chars),
+                    "tag": self._cell["tag"],
+                    "colspan": self._cell["colspan"],
+                    "rowspan": self._cell["rowspan"],
+                })
             self._cell = None
         elif name == "tr":
             if self._row is not None and self._current is not None:
@@ -100,7 +118,101 @@ class _TableParser(HTMLParser):
 
     def handle_data(self, data):
         if self._cell is not None and self._depth >= 1:
-            self._cell.append(data)
+            self._cell["text"].append(data)
+
+
+def _parse_span(value):
+    """colspan/rowspan read: non-numeric, missing or <1 -> 1; cap 50.
+
+    Mirrors the userscript spanNum cap so a hostile value cannot blow
+    up the header grid.
+    """
+    try:
+        num = int(str(value).strip())
+    except (TypeError, ValueError, AttributeError):
+        return 1
+    if num < 1:
+        return 1
+    return 50 if num > 50 else num
+
+
+def _header_block_len(rows):
+    """Consecutive leading all-<th> rows (at least one cell each).
+
+    A first row holding <td> (or an empty row) ends the block at 0 —
+    the caller then keeps the legacy single-first-row header.
+    """
+    count = 0
+    for row in rows:
+        if not row:
+            break
+        if all(cell.get("tag") == "th" for cell in row):
+            count += 1
+        else:
+            break
+    return count
+
+
+def _combine_header_stacks(descs):
+    """One combined label per data column from the header-block rows.
+
+    Port of the userscript modmCombineHeaderStacks: colspan repeats
+    the text across the spanned slots, rowspan carries the label down
+    into later rows (pending grid), and each column's stack combines
+    top-down with " — " (empties and adjacent duplicates dropped, so
+    rowspan-only columns keep the single label). Overlaps resolve in
+    favour of the new cell, exactly like the userscript.
+    """
+    stacks = []
+    pending = []
+    for row_cells in descs:
+        occupied = []
+        for pos in range(len(pending)):
+            occupied.append(pending[pos] > 0)
+            if pending[pos] > 0:
+                pending[pos] -= 1
+        col = 0
+        for cell in row_cells:
+            while col < len(occupied) and occupied[col]:
+                col += 1
+            width = cell["colspan"] if cell["colspan"] > 1 else 1
+            height = cell["rowspan"] if cell["rowspan"] > 1 else 1
+            text = cell["text"] or ""
+            for step in range(width):
+                slot = col + step
+                while len(stacks) <= slot:
+                    stacks.append([])
+                while len(pending) <= slot:
+                    pending.append(0)
+                while len(occupied) <= slot:
+                    occupied.append(False)
+                if text:
+                    stacks[slot].append(text)
+                if height > 1:
+                    pending[slot] = height - 1
+            col += width
+    combined = []
+    for stack in stacks:
+        parts = []
+        for part in stack:
+            if part and (not parts or parts[-1] != part):
+                parts.append(part)
+        combined.append(" — ".join(parts))
+    return combined
+
+
+def _dedup_headers(headers):
+    """Empty -> "Колонка N"; verbatim duplicates gain " (2)"/" (3)"."""
+    filled = [text if text else "Колонка %d" % (index + 1)
+              for index, text in enumerate(headers)]
+    seen = {}
+    for index, name in enumerate(filled):
+        if name in seen:
+            seen[name] += 1
+            filled[index] = "%s (%d)" % (name, seen[name])
+        else:
+            seen[name] = 1
+    return filled
 
 
 def parse_html_tables(detail_html, max_tables=DEFAULT_MAX_TABLES,
@@ -108,7 +220,14 @@ def parse_html_tables(detail_html, max_tables=DEFAULT_MAX_TABLES,
                       max_cell_chars=DEFAULT_MAX_CELL_CHARS):
     """Parse every outermost <table> into {headers, rows}.
 
-    The first <tr> is the header row, the rest are data rows. Tables
+    The header block is the consecutive leading all-<th> rows (merged
+    two-level headers: colspan repeats the label across the spanned
+    slots, rowspan carries it down, each data-column label combines
+    its stack top-down with " — "). When the first row holds <td>
+    the legacy single-first-row header stays. Data rows are the
+    remaining <tr> rows holding <td> cells (data colspan repeats the
+    cell text; rowspan in data rows is ignored); mid-table all-<th>
+    rows are structure (sub-headers) and skipped silently. Tables
     with no rows at all are dropped. Never raises on bad input.
     """
     if not isinstance(detail_html, str) or not detail_html.strip():
@@ -127,9 +246,24 @@ def parse_html_tables(detail_html, max_tables=DEFAULT_MAX_TABLES,
         rows = [row for row in rows if isinstance(row, list)]
         if not rows:
             continue
-        width = max(len(row) for row in rows)
-        headers = list(rows[0]) + [""] * (width - len(rows[0]))
-        data = [list(row) + [""] * (width - len(row)) for row in rows[1:]]
+        head_len = _header_block_len(rows)
+        first_data = head_len if head_len > 0 else 1
+        head_descs = rows[:first_data] if first_data <= len(rows) else []
+        headers = _dedup_headers(_combine_header_stacks(head_descs))
+        if not headers:
+            continue
+        width = len(headers)
+        data = []
+        for row in rows[first_data:]:
+            if row and not any(cell.get("tag") == "td" for cell in row):
+                continue  # mid-table all-<th> structure row, not data
+            expanded = []
+            for cell in row:
+                span = cell["colspan"] if cell["colspan"] > 1 else 1
+                expanded.extend([cell["text"]] * span)
+            while len(expanded) < width:
+                expanded.append("")
+            data.append(expanded)
         tables.append({"headers": headers, "rows": data})
     return tables
 
