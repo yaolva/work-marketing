@@ -796,7 +796,12 @@ def parent_composer_instruction(catalog_pdf=None):
         '<table border="1" cellpadding="1" cellspacing="1" '
         'style="width: 100%;"> with a <th> header row (one <th> per '
         "family column above) and one data row per link (designation in <b> in "
-        "the first cell). An EXEMPLAR parent description is attached — "
+        "the first cell). Size/characteristics table formatting: plain "
+        "bordered table — every cell is a plain <td> with NO "
+        "text-align/align styles and NO <th>; do not center cells (the "
+        "exemplar's centering is formatting noise — keep only the plain "
+        "bordered look; the empty centered drawing-placeholder <p> before "
+        "the table stays as is). An EXEMPLAR parent description is attached — "
         "the saved real card page for this series (an R/L execution "
         "variant when the category carries one). The exemplar is the "
         "STYLE and WORDING reference only (sentence style, list "
@@ -2207,18 +2212,115 @@ def ensure_marked_note(detail_html, category=None, parent_name=None):
     return detail_html + required
 
 
+# Owner-standard plain table cells (owner decision 2026-11-20): the
+# sizes/characteristics tables inside composed DETAIL_TEXT must use PLAIN
+# <td> cells — the model copies the source/exemplar centered-cell
+# formatting (text-align:center styles, align="center" attrs) otherwise.
+# strip_table_cell_centering removes those two centering forms from
+# <td>/<th> opening tags INSIDE <table> subtrees only (table regions are
+# depth-scanned, so nested tables are covered; an unclosed <table> runs
+# to the end). Alignment OUTSIDE tables is never touched — the centered
+# drawing-placeholder <p> and centered <h2> styles stay byte-identical.
+# Deterministic + idempotent; wired into apply_compose_post_process
+# (fresh compose + cache-revalidate paths share that point).
+_TABLE_TAG_RE = re.compile(r"<table\b[^>]*>|</table\s*>",
+                            flags=re.IGNORECASE)
+_TABLE_CELL_OPEN_RE = re.compile(r"<(td|th)\b[^>]*>", flags=re.IGNORECASE)
+# One whitespace before "align" keeps valign="..." safe; the lookahead
+# keeps align="centered" (quoted forms are exactly delimited).
+_CENTER_ALIGN_ATTR_RE = re.compile(
+    r"""\salign\s*=\s*("center"|'center'|center(?=[\s>]))""",
+    flags=re.IGNORECASE)
+_STYLE_ATTR_RE = re.compile(
+    r"""(\sstyle\s*=\s*)(?P<q>["'])(?P<body>.*?)(?P=q)""",
+    flags=re.IGNORECASE | re.DOTALL)
+_TEXT_ALIGN_CENTER_DECL_RE = re.compile(
+    r"^\s*text-align\s*:\s*center\s*$", flags=re.IGNORECASE)
+
+
+def _strip_center_from_cell_tag(cell_match):
+    """One <td>/<th> opening tag minus centering (re.sub replacement).
+
+    Takes the regex match of the cell opening tag (re.sub passes a
+    Match, not a string) and returns the cleaned tag text.
+    """
+    tag = cell_match.group(0)
+    tag = _CENTER_ALIGN_ATTR_RE.sub("", tag)
+
+    def _style_repl(match):
+        kept = []
+        dropped = False
+        for decl in match.group("body").split(";"):
+            if not decl.strip():
+                continue
+            if _TEXT_ALIGN_CENTER_DECL_RE.match(decl):
+                dropped = True
+                continue
+            kept.append(decl.strip())
+        if not dropped:
+            return match.group(0)
+        if not kept:
+            return ""
+        return (match.group(1) + match.group("q") + ";".join(kept)
+                + match.group("q"))
+
+    return _STYLE_ATTR_RE.sub(_style_repl, tag)
+
+
+def strip_table_cell_centering(detail_html):
+    """Strip centering from table cells only (pure string op, idempotent).
+
+    Non-string input passes through; input without a <table> is returned
+    unchanged. Only <td>/<th> opening tags inside <table> subtrees lose
+    their text-align:center declarations and align="center" attributes
+    (other style declarations and attributes stay); every byte outside
+    the table regions — including centered <p>/<h2> — is untouched.
+    """
+    if not isinstance(detail_html, str) or not detail_html:
+        return detail_html
+    regions = []
+    depth = 0
+    region_start = None
+    for match in _TABLE_TAG_RE.finditer(detail_html):
+        if match.group(0).startswith("</"):
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and region_start is not None:
+                    regions.append((region_start, match.end()))
+                    region_start = None
+        else:
+            if depth == 0:
+                region_start = match.start()
+            depth += 1
+    if depth > 0 and region_start is not None:
+        regions.append((region_start, len(detail_html)))
+    if not regions:
+        return detail_html
+    parts = []
+    pos = 0
+    for start, end in regions:
+        parts.append(detail_html[pos:start])
+        parts.append(_TABLE_CELL_OPEN_RE.sub(
+            _strip_center_from_cell_tag, detail_html[start:end]))
+        pos = end
+    parts.append(detail_html[pos:])
+    return "".join(parts)
+
+
 def apply_compose_post_process(items, category=None, parent_name=None):
-    """Both deterministic compose DETAIL_TEXT fixes, in place, in order.
+    """All three deterministic compose DETAIL_TEXT fixes, in place, in order.
 
     Marked-note first, then the drawing placeholder (positions do not
     interact: the note lands after the intro <p>s, the placeholder
-    immediately before the size table). Operates on one validated item
-    list (the served fill_plan items); returns the same list for
-    call-chaining. Non-DETAIL_TEXT entries and missing/non-string
-    values are untouched. The category threads through from the batch
-    job so the exemplar lookup is category-resolved; the parent name
-    threads through from the current request identity so the lookup is
-    execution-aware (turning-tools R/L).
+    immediately before the size table), then the table-cell centering
+    strip (cells only — the centered drawing placeholder and centered
+    <h2> styles stay). Operates on one validated item list (the served
+    fill_plan items); returns the same list for call-chaining.
+    Non-DETAIL_TEXT entries and missing/non-string values are untouched.
+    The category threads through from the batch job so the exemplar
+    lookup is category-resolved; the parent name threads through from
+    the current request identity so the lookup is execution-aware
+    (turning-tools R/L).
     """
     if not isinstance(items, list):
         return items
@@ -2230,7 +2332,8 @@ def apply_compose_post_process(items, category=None, parent_name=None):
         value = entry.get("value")
         if isinstance(value, str) and value:
             value = ensure_marked_note(value, category, parent_name)
-            entry["value"] = inject_drawing_placeholder(value)
+            value = inject_drawing_placeholder(value)
+            entry["value"] = strip_table_cell_centering(value)
     return items
 
 

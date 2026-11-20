@@ -90,6 +90,8 @@ DATA_DRIVEN_SENTENCES = [
     "FORMATTING hint only",
     "never invent rows",
     "principal dimension value(s) verbatim",
+    "plain bordered table",
+    "do not center cells",
 ]
 
 NINE_COLUMN_MARKERS = [
@@ -139,7 +141,9 @@ def test_batch_instruction_table_is_data_driven():
     for sentence in ("never a fixed column set",
                      "FORMATTING hint only",
                      "never invent rows",
-                     "principal dimension value(s) verbatim"):
+                     "principal dimension value(s) verbatim",
+                     "plain bordered table",
+                     "do not center cells"):
         assert sentence in block, sentence
     for marker in ("ALL 9 table",
                    "Ød, мм",

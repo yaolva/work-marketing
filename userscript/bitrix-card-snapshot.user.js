@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.41
+// @version      1.3.42
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,14 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.42 changelog (mod-master desc table: plain cells, userscript-only):
+// The template card may carry centered size-table cells (copied exemplar
+// formatting); the owner wants PLAIN cells. After the in-place value
+// replacement, modmBuildDesc now strips centering from that table's
+// <td>/<th> cells: align="center" removed, text-align:center declarations
+// dropped from the cell style (other style declarations stay; an emptied
+// style attr is dropped). Table-scoped only — the centered
+// drawing-placeholder <p> and <h2> styles stay untouched.
 // v1.3.41 changelog (mod-master desc table: unit-aware NAME values +
 // GOST-anchored same-titled columns, userscript-only):
 // (1) The v1.3.40 NAME fallback read the NAME's first/second number IN
@@ -6122,6 +6130,45 @@
         }
       }
     } catch (e40) { /* NAME fallback stays failed -> rows stay untouched */ }
+    // v1.3.42: plain table cells — strip centering from this desc
+    // table's <td>/<th> cells (the template card may carry centered
+    // cells; the owner wants plain cells). Removes align="center" and
+    // any text-align:center declaration from the cell style (other style
+    // declarations stay; an emptied style attr is dropped). Table-scoped
+    // only — the centered drawing-placeholder <p> and <h2> styles stay.
+    try {
+      var stripTables42 = holder.querySelectorAll('table');
+      for (var ti42 = 0; ti42 < stripTables42.length; ti42++) {
+        var stripCells42 = null;
+        try { stripCells42 = stripTables42[ti42].querySelectorAll('td, th'); }
+        catch (e42a) { stripCells42 = null; }
+        if (!stripCells42) { continue; }
+        for (var ci42 = 0; ci42 < stripCells42.length; ci42++) {
+          var scell42 = stripCells42[ci42];
+          try {
+            var alg42 = scell42.getAttribute('align');
+            if (alg42 !== null && String(alg42).toLowerCase() === 'center') {
+              scell42.removeAttribute('align');
+            }
+          } catch (e42b) {}
+          var st42 = null;
+          try { st42 = scell42.getAttribute('style'); } catch (e42c) {}
+          if (st42 !== null && /text-align\s*:\s*center/i.test(String(st42))) {
+            var kept42 = [];
+            var decls42 = String(st42).split(';');
+            for (var di42 = 0; di42 < decls42.length; di42++) {
+              if (/^\s*text-align\s*:\s*center\s*$/i.test(decls42[di42])) { continue; }
+              if (/^\s*$/.test(decls42[di42])) { continue; }
+              kept42.push(decls42[di42].replace(/^\s+|\s+$/g, ''));
+            }
+            try {
+              if (kept42.length) { scell42.setAttribute('style', kept42.join(';')); }
+              else { scell42.removeAttribute('style'); }
+            } catch (e42d) {}
+          }
+        }
+      }
+    } catch (e42) { /* centering strip stays failed -> values already set */ }
     // v1.3.10: owner rule — plain <li> in generated descriptions: strip
     // style="text-align: justify;" from <li> opening tags ONLY (<p>/<h2>/
     // <ul> keep their justify). Quote/spacing/case variants tolerated,

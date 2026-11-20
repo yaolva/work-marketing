@@ -143,7 +143,7 @@ Method:
   this opening tag:
   <table border="1" cellpadding="1" cellspacing="1" style="width: 100%;">
   with a <th> header row (one <th> per family column above) and one data row
-  per link (designation in <b> in the first cell). An EXEMPLAR parent
+  per link (designation in <b> in the first cell). Size/characteristics table formatting: plain bordered table — every cell is a plain <td> with NO text-align/align styles and NO <th>; do not center cells (the exemplar's centering is formatting noise — keep only the plain bordered look; the empty centered drawing-placeholder <p> before the table stays as is). An EXEMPLAR parent
   description is attached — the saved real card page for this series
   (an R/L execution variant when the category carries one): it is the
   STYLE and WORDING reference only (sentence style, list phrasing,
@@ -267,7 +267,9 @@ Method:
   the description per the fixed 6-block structure with the series
   specifics dropped. The sizes <h2>+<table> block is OPTIONAL: include it ONLY
   when the product's own size/spec data is present in the fetched
-  sources (then the table plus the empty centered drawing placeholder
+  sources (then the table — plain bordered table: plain <td> cells, NO
+  text-align/align styles, NO <th>, no centered cells — plus the empty
+  centered drawing placeholder
   before it, as usual); when the data is absent, OMIT the sizes block
   entirely and add an honest needs_manual_review note "нет данных для
   таблицы — добавьте вручную". Do NOT emit MOD_TEXT for plain cards
