@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.40
+// @version      1.3.41
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,22 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.41 changelog (mod-master desc table: unit-aware NAME values +
+// GOST-anchored same-titled columns, userscript-only):
+// (1) The v1.3.40 NAME fallback read the NAME's first/second number IN
+// ORDER — a designation digit («УСК 1») poisoned both slots
+// («грузоподъемность» took «1», «рабочая длина» took «0,63»). Slots
+// are now read BY UNIT: a number with «т»/«т.» is the load capacity,
+// a number with «м» (never «мм», never after a diameter context) is
+// the working length; bare designation numbers are ignored. A name
+// with no unit tokens at all keeps the legacy positional rule.
+// (2) A template row whose VALUE cites a standard number («8,1 (ГОСТ
+// 7668-80)») now pins to the parent column carrying the SAME number
+// in its combined header (leading-number agreement required) — never
+// to a same-titled sub-column with a different number by position; a
+// cited number no header carries falls back to normal scoring, and a
+// number-less row against standard-distinguished sub-columns stays
+// untouched (honest, no guessing).
 // v1.3.40 changelog (mod-master desc table: NAME fallback for unmatched rows, userscript-only):
 // of the 4 owner-spec sling rows, «Грузоподъемность» and «Рабочая длина»
 // have no parent-column backing — their values ride the mod NAME itself.
@@ -5953,14 +5969,63 @@
       var refCells28 = (refNr28 && refNr28.cells) || {};
       var ri28, ci28;
       for (ri28 = 0; ri28 < tplTableRows.length; ri28++) {
+        // v1.3.41: standard-anchored row. The value cell cites a
+        // standard number («ГОСТ 7668-80») that at least one parent
+        // header carries -> ONLY the same-numbered column(s) may take
+        // this row (a same-titled sub-column with a different number
+        // never wins by position); the shared number itself is the
+        // header agreement, the leading number must still agree with
+        // the reference cell (no agreement -> untouched). A cited
+        // number no header carries falls through to the normal scoring
+        // (incidental digits, e.g. phone fragments, never pin a row).
+        var tok41 = modmStdRefToken(tplTableRows[ri28].value);
+        var tokCols41 = [];
+        if (tok41) {
+          for (var tc41 = 0; tc41 < colList.length; tc41++) {
+            if (String(colList[tc41].header).indexOf(tok41) !== -1) {
+              tokCols41.push(tc41);
+            }
+          }
+        }
+        var anchored41 = !!(tok41 && tokCols41.length);
+        if (!tok41) {
+          // v1.3.41: number-less row against standard-distinguished
+          // sub-columns — the header fits several same-titled columns
+          // that differ by standard number («ГОСТ 2688-80» vs
+          // «ГОСТ 7668-80») and the value cites none -> leave the row
+          // untouched (honest, no guessing by position).
+          var stdSeen41 = {};
+          var stdCount41 = 0;
+          var amb41 = false;
+          for (var sc41 = 0; sc41 < colList.length && !amb41; sc41++) {
+            if (!modmHeaderScore(model28.toks[sc41], model28.hard[sc41],
+                                 tplTableRows[ri28].labelHard,
+                                 model28.isDist)) { continue; }
+            var st41 = modmStdRefToken(colList[sc41].header);
+            if (st41 && !stdSeen41[st41]) {
+              stdSeen41[st41] = true;
+              stdCount41++;
+              if (stdCount41 > 1) { amb41 = true; }
+            }
+          }
+          if (amb41) { continue; }
+        }
         for (ci28 = 0; ci28 < colList.length; ci28++) {
+          if (anchored41 && tokCols41.indexOf(ci28) === -1) { continue; }
           var hs28 = modmHeaderScore(model28.toks[ci28], model28.hard[ci28],
                                      tplTableRows[ri28].labelHard,
                                      model28.isDist);
-          if (!hs28) { continue; }
           var rc28 = Object.prototype.hasOwnProperty.call(refCells28,
               colList[ci28].header)
             ? String(refCells28[colList[ci28].header]) : '';
+          if (anchored41) {
+            if (!modmLeadNumAgree(tplTableRows[ri28].value, rc28)) {
+              continue;
+            }
+            pairs28.push({ ri: ri28, ci: ci28, v: 2, h: 2 });
+            continue;
+          }
+          if (!hs28) { continue; }
           var vs28 = modmValueScore(tplTableRows[ri28].value, rc28);
           if (!vs28) { continue; }
           pairs28.push({ ri: ri28, ci: ci28, v: vs28, h: hs28 });
@@ -6005,22 +6070,27 @@
           try { tds[1].textContent = col.value; } catch (e4) {}
         }
     }
-    // v1.3.40: NAME fallback for UNMATCHED template rows. Two owner-spec
-    // values ride the mod NAME itself, never a parent column: a row with
-    // no mapped column whose hard-canon label holds «грузоподъемн» takes
-    // the live NAME's FIRST sequential number, one holding «длин» (but
-    // NOT «петл», so an unmatched «Длина петли» row never takes the
-    // working length) takes the SECOND. Label spelling variants collapse
-    // (ё->е, ъ/ь dropped) before the keyword check. The cell's own first
-    // number span is replaced in place, so its unit/suffix survives
-    // ('1,0 т' -> '0,63 т'). No wanted token, or no number in the cell ->
-    // the row stays untouched (honest). A filled row counts as matched
-    // (its value is this mod's own NAME data, not the stale reference).
+    // v1.3.41: NAME fallback for UNMATCHED template rows (unit-aware).
+    // Two owner-spec values ride the mod NAME itself, never a parent
+    // column — read BY UNIT, not by position: a row with no mapped
+    // column whose hard-canon label holds «грузоподъемн» takes the
+    // NAME's «т» number (load), one holding «длин» (but NOT «петл», so
+    // an unmatched «Длина петли» row never takes the working length)
+    // takes the NAME's «м» number. Bare designation digits («УСК 1»)
+    // are ignored for both slots. A NAME with no unit tokens at all
+    // falls back to the legacy positional first/second rule. Label
+    // spelling variants collapse (ё->е, ъ/ь dropped) before the keyword
+    // check. The cell's own first number span is replaced in place, so
+    // its unit/suffix survives ('1,0 т' -> '0,63 т'). No wanted token,
+    // or no number in the cell -> the row stays untouched (honest). A
+    // filled row counts as matched (its value is this mod's own NAME
+    // data, not the stale reference).
     try {
       var tgtName40 = '';
       try { tgtName40 = modmCurrentName(); } catch (e40a) { tgtName40 = ''; }
+      var nameUnits41 = modmNameUnitNums(tgtName40);
       var nameNums40 = modmNameSeqNums(tgtName40);
-      if (nameNums40.length) {
+      if (nameUnits41.any || nameNums40.length) {
         for (var ri40 = 0; ri40 < tplTableRows.length; ri40++) {
           if (usedRow28[ri40]) { continue; }
           var lab40 = String(tplTableRows[ri40].labelHard || '')
@@ -6029,7 +6099,12 @@
           if (lab40.indexOf('грузоподемн') !== -1) { want40 = 0; }
           else if (lab40.indexOf('длин') !== -1 &&
                    lab40.indexOf('петл') === -1) { want40 = 1; }
-          if (want40 < 0 || want40 >= nameNums40.length) { continue; }
+          if (want40 < 0) { continue; }
+          var tok41b = want40 === 0 ? nameUnits41.load : nameUnits41.len;
+          if (tok41b === null && !nameUnits41.any) {
+            tok41b = want40 < nameNums40.length ? nameNums40[want40] : null;
+          }
+          if (tok41b === null) { continue; }
           var tds40 = null;
           try { tds40 = tplTableRows[ri40].tr.querySelectorAll('td, th'); }
           catch (e40b) { tds40 = null; }
@@ -6040,7 +6115,7 @@
           if (!/\d+(?:[.,]\d+)?/.test(cur40)) { continue; }
           try {
             tds40[1].textContent =
-              cur40.replace(/(\d+(?:[.,]\d+)?)/, nameNums40[want40]);
+              cur40.replace(/(\d+(?:[.,]\d+)?)/, tok41b);
           } catch (e40d) { continue; }
           usedRow28[ri40] = true;
           tableMatched++;
@@ -6352,11 +6427,72 @@
   // names like 'СКП 1,0т 2м' (no multiplication sign): the FIRST number
   // is the load capacity, the SECOND the working length. Tokens come back
   // verbatim (own separators kept); no numbers -> []. Used ONLY for
-  // UNMATCHED desc-table rows (mapped rows keep the column behavior).
+  // UNMATCHED desc-table rows (mapped rows keep the column behavior),
+  // and since v1.3.41 only as the legacy fallback when the NAME carries
+  // no unit tokens at all (see modmNameUnitNums).
   function modmNameSeqNums(nameVal) {
     var m = String(nameVal === null || nameVal === undefined ? '' : nameVal)
       .match(/\d+(?:[.,]\d+)?/g);
     return m ? m : [];
+  }
+
+  // v1.3.41: unit-aware NAME reading (replaces the blind first/second
+  // rule whenever the NAME carries units). Scans number tokens with the
+  // unit glued or following: a number with «т» («0,63 т», «1,0т», «2т»,
+  // «т.» with punctuation tolerated; Cyrillic or Latin) is the LOAD
+  // capacity; a number with «м» («2 м», «2м»; Cyrillic or Latin) is the
+  // working LENGTH — «мм» never counts as meters, and a length token
+  // preceded by a diameter context («диаметр», «дк»/«dk», «ø»/«⌀», «ф»)
+  // is skipped. Bare numbers without units (designation digits like
+  // «УСК 1») are IGNORED for both slots. Returns { load, len, any }
+  // (number strings verbatim, or null; any = at least one unit token
+  // found). First unit hit wins per slot.
+  function modmNameUnitNums(nameVal) {
+    var out = { load: null, len: null, any: false };
+    var s = String(nameVal === null || nameVal === undefined ? '' : nameVal);
+    var re = /(\d+(?:[.,]\d+)?)\s*([A-Za-z\u0400-\u0451]*\.?)/g;
+    var m;
+    while ((m = re.exec(s))) {
+      var num = m[1];
+      var unit = String(m[2] || '').toLowerCase().replace(/\.+$/, '');
+      if (!unit) { continue; } // bare designation digit, ignored
+      if (unit === '\u0442' || unit === 't') { // т / T
+        if (out.load === null) { out.load = num; out.any = true; }
+      } else if (unit === '\u043c' || unit === 'm') { // м / M, never мм
+        if (out.len !== null) { continue; }
+        var pre = s.slice(Math.max(0, m.index - 14), m.index);
+        if (/(\u0434\u0438\u0430\u043c\u0435\u0442\u0440|\u0434\u0438\u0430\u043c|ø|⌀)/i
+            .test(pre)) { continue; }
+        if (/(^|[^A-Za-z\u0400-\u0451])(\u0434\u043a|dk|\u0444)([^A-Za-z\u0400-\u0451]|$)/i
+            .test(pre)) { continue; }
+        out.len = num; out.any = true;
+      }
+      // any other unit (мм, см, шт, …) — not a load/length slot
+    }
+    return out;
+  }
+
+  // v1.3.41: standard-reference token of a template value cell
+  // («8,1 (ГОСТ 7668-80)» -> «7668-80»): the FIRST \d{3,4}-\d{2}
+  // occurrence, '' when the value cites none. Pins a template row to
+  // the same-numbered parent sub-column (sling dk columns).
+  function modmStdRefToken(cellVal) {
+    var m = /(\d{3,4}-\d{2})/
+      .exec(String(cellVal === null || cellVal === undefined ? '' : cellVal));
+    return m ? m[1] : '';
+  }
+
+  // v1.3.41: leading-number agreement — the template value's FIRST
+  // number vs the reference cell as plain numbers (modmNumValue both
+  // sides, so '8,1 (ГОСТ 7668-80)' meets '8,1'). Backstop for
+  // GOST-anchored rows whose full-cell valueScore stays 0.
+  function modmLeadNumAgree(tplVal, refCell) {
+    var m = /[+-]?\d+(?:[.,]\d+)?/
+      .exec(String(tplVal === null || tplVal === undefined ? '' : tplVal));
+    if (!m) { return false; }
+    var na = modmNumValue(m[0]);
+    var nb = modmNumValue(refCell);
+    return na !== null && nb !== null && Math.abs(na - nb) < 1e-9;
   }
 
   // Tier note for a mapped row (user-visible, Russian).
