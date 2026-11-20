@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.39
+// @version      1.3.40
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,24 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.40 changelog (mod-master desc table: NAME fallback for unmatched rows, userscript-only):
+// of the 4 owner-spec sling rows, «Грузоподъемность» and «Рабочая длина»
+// have no parent-column backing — their values ride the mod NAME itself.
+// A template row with NO mapped parent column whose hard-canon label
+// holds «грузоподъемн» now takes the live NAME's FIRST numeric token
+// («СКП 1,0т 2м» -> «1,0»); one holding «длин» (but NOT «петл», so an
+// unmatched «Длина петли» row is never filled with the working length)
+// takes the SECOND («СКП 1,0т 2м» -> «2»). Comma and dot decimals both,
+// appearance order (extends the v1.3.32 NхM token idea to plain
+// sequential numbers). The template cell's own number span is replaced
+// in place, so its unit/suffix survives («1,0 т» -> «0,63 т»,
+// «1,0» -> «0,63»). No token for the wanted slot, or no number in the
+// cell -> the row stays untouched (honest, never invented). Rows that DO
+// map to a parent column keep the v1.3.28 column behavior untouched
+// (диаметр троса/длина петли path unchanged), as does the v1.3.32
+// mapped-cell NAME fallback (complement, not replacement). A filled row
+// counts as matched — the value is this mod's own NAME data, not the
+// reference's stale number.
 // v1.3.39 changelog (merged-header parent tables, local mod-master):
 // modmParseParentSizes now treats the consecutive leading all-<th> rows
 // as the header block (was: first <tr> only): colspan repeats the header
@@ -5987,6 +6005,48 @@
           try { tds[1].textContent = col.value; } catch (e4) {}
         }
     }
+    // v1.3.40: NAME fallback for UNMATCHED template rows. Two owner-spec
+    // values ride the mod NAME itself, never a parent column: a row with
+    // no mapped column whose hard-canon label holds «грузоподъемн» takes
+    // the live NAME's FIRST sequential number, one holding «длин» (but
+    // NOT «петл», so an unmatched «Длина петли» row never takes the
+    // working length) takes the SECOND. Label spelling variants collapse
+    // (ё->е, ъ/ь dropped) before the keyword check. The cell's own first
+    // number span is replaced in place, so its unit/suffix survives
+    // ('1,0 т' -> '0,63 т'). No wanted token, or no number in the cell ->
+    // the row stays untouched (honest). A filled row counts as matched
+    // (its value is this mod's own NAME data, not the stale reference).
+    try {
+      var tgtName40 = '';
+      try { tgtName40 = modmCurrentName(); } catch (e40a) { tgtName40 = ''; }
+      var nameNums40 = modmNameSeqNums(tgtName40);
+      if (nameNums40.length) {
+        for (var ri40 = 0; ri40 < tplTableRows.length; ri40++) {
+          if (usedRow28[ri40]) { continue; }
+          var lab40 = String(tplTableRows[ri40].labelHard || '')
+            .replace(/\u0451/g, 'е').replace(/[ъь]/g, '');
+          var want40 = -1;
+          if (lab40.indexOf('грузоподемн') !== -1) { want40 = 0; }
+          else if (lab40.indexOf('длин') !== -1 &&
+                   lab40.indexOf('петл') === -1) { want40 = 1; }
+          if (want40 < 0 || want40 >= nameNums40.length) { continue; }
+          var tds40 = null;
+          try { tds40 = tplTableRows[ri40].tr.querySelectorAll('td, th'); }
+          catch (e40b) { tds40 = null; }
+          if (!tds40 || tds40.length < 2) { continue; }
+          var cur40 = '';
+          try { cur40 = String(tds40[1].textContent || ''); }
+          catch (e40c) { cur40 = ''; }
+          if (!/\d+(?:[.,]\d+)?/.test(cur40)) { continue; }
+          try {
+            tds40[1].textContent =
+              cur40.replace(/(\d+(?:[.,]\d+)?)/, nameNums40[want40]);
+          } catch (e40d) { continue; }
+          usedRow28[ri40] = true;
+          tableMatched++;
+        }
+      }
+    } catch (e40) { /* NAME fallback stays failed -> rows stay untouched */ }
     // v1.3.10: owner rule — plain <li> in generated descriptions: strip
     // style="text-align: justify;" from <li> opening tags ONLY (<p>/<h2>/
     // <ul> keep their justify). Quote/spacing/case variants tolerated,
@@ -6285,6 +6345,18 @@
       .exec(String(nameVal || ''));
     if (!m) { return ''; }
     return want === 0 ? m[1] : m[2];
+  }
+
+  // v1.3.40: plain sequential numbers of a value in appearance order
+  // (comma and dot decimals both) — generalizes the v1.3.32 NхM idea to
+  // names like 'СКП 1,0т 2м' (no multiplication sign): the FIRST number
+  // is the load capacity, the SECOND the working length. Tokens come back
+  // verbatim (own separators kept); no numbers -> []. Used ONLY for
+  // UNMATCHED desc-table rows (mapped rows keep the column behavior).
+  function modmNameSeqNums(nameVal) {
+    var m = String(nameVal === null || nameVal === undefined ? '' : nameVal)
+      .match(/\d+(?:[.,]\d+)?/g);
+    return m ? m : [];
   }
 
   // Tier note for a mapped row (user-visible, Russian).
