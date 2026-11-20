@@ -89,7 +89,14 @@ Method:
   and (b) the matched series row's columns for the remaining rows.
   Match the series row by the NAME's numbers against the series key
   column; a row you cannot fill from NAME or the series row ->
-  honest needs_manual_review, never invented. PROP fields: copy the reference's values for
+  honest needs_manual_review, never invented. Extract load and length
+  values from the mod NAME by UNIT, not position: a number with
+  «т»/«т.» -> load capacity; a number with «м» (not «мм») -> working
+  length; bare designation numbers (e.g. «УСК 1») are not values. When
+  the reference table row's value cites a GOST/standard number (e.g.
+  «8,1 (ГОСТ 7668-80)»), take that value from the series column
+  carrying the SAME reference number in its header — never from a
+  different same-titled sub-column. PROP fields: copy the reference's values for
   variant-independent fields; size/code-dependent props take the
   matched row's values (key column value -> articul-type field when
   present). Cite nothing new: values transferred from the owner's
