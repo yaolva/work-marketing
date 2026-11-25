@@ -88,7 +88,10 @@ Method:
   from the NAME; «рабочая длина»/«длина» -> the «2м»-style token),
   and (b) the matched series row's columns for the remaining rows.
   Match the series row by the NAME's numbers against the series key
-  column; a row you cannot fill from NAME or the series row ->
+  column; when the series key column holds designation/standard codes
+  (e.g. GOST designations), match the mod's series row by its NAME's
+  dimension numbers instead: the row whose cells contain every number
+  from the NAME (in the NAME's order) is the match; a row you cannot fill from NAME or the series row ->
   honest needs_manual_review, never invented. Extract load and length
   values from the mod NAME by UNIT, not position: a number with
   «т»/«т.» -> load capacity; a number with «м» (not «мм») -> working

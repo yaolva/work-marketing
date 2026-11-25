@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.43
+// @version      1.3.44
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,27 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.44 changelog (mod-master template anchor: dimension-sequence series-row match, userscript-only):
+// GOST/designation-keyed series (reamers: keys '2372-0172-1' never occur
+// in the mod NAME; the template mod's PROP[104] is an article like
+// 'ri.141.29' matching no key, and the NAME carries DIMENSIONS
+// ('Ø55 мм 45х57х120х200 мм') the v1.3.43 load-key numeric leg cannot
+// reach) failed the anchor chain with the row-picker error even on a
+// fresh series memory. The anchor chain gains a dimension-sequence step
+// AFTER the v1.3.43 numeric leg (priorities unchanged) and BEFORE the
+// picked-row picker: the NAME's numeric tokens in order (hyphenated
+// code tokens skipped) must ALL occur among the row's cell numbers with
+// first occurrences in the NAME's order, AND every row number must
+// occur among the NAME's (so a NAME missing one dimension does not
+// match a partial row); letter-bearing cell tokens are designation
+// codes and never count as numbers. EXACTLY ONE matching row wins
+// (provenance templateSizeD_source 'series_row_dims'; panel/fill paths
+// treat it as table-backed like 'series_row_numeric'); zero or several
+// matches fall through to the existing picker (behavior unchanged).
+// The anchor value stays the matched row's KEY (key-fallback size
+// value, anchorIdx+anchorKey replay at fill time — per-mod fill needs
+// no new code: the fill-time target row is owner-picked from the size
+// select, and the stored dims anchor replays via the existing chain).
 // v1.3.43 changelog (mod-master template anchor: numeric series-row match, userscript-only):
 // PROP[798]-less cards on pure-number series (sling load tables keyed
 // '0,63'/'2,0' — NOT article-shaped: MODM_ARTICLE_RE rejects the comma)
@@ -3648,11 +3669,12 @@
   }
 
   // v1.3.43: table-backed anchor sources (stored series row — auto or
-  // picked). 'series_row_numeric' (numeric load-token match) counts as
+  // picked). 'series_row_numeric' (numeric load-token match) and
+  // 'series_row_dims' (v1.3.44 dimension-sequence match) count as
   // table-backed everywhere 'series_row' does.
   function modmIsTableSource(src) {
     return src === 'series_row' || src === 'picked' ||
-      src === 'series_row_numeric';
+      src === 'series_row_numeric' || src === 'series_row_dims';
   }
 
   // v1.3.43: normalized numeric-prefix form — entities/nbsp to space,
@@ -3732,14 +3754,118 @@
     return null;
   }
 
+  // v1.3.44: ordered numeric tokens of a free-text string for the
+  // dimension-sequence match. Whitespace-separated tokens containing a
+  // hyphen/dash are code-like designations ('2372-0172-1', '11179-71')
+  // and contribute nothing; every other token contributes its
+  // \d+(?:[.,]\d+)? runs in appearance order ('Ø55' -> 55,
+  // '45х57х120х200' -> 45/57/120/200, 'Z=9' -> 9). Values normalize via
+  // modmNumValue (comma decimals, °-stripped); unparseable runs drop.
+  function modmSeqNums(s) {
+    var out = [];
+    var parts = String(s === null || s === undefined ? '' : s)
+      .split(/[\s\u00a0]+/);
+    for (var i = 0; i < parts.length; i++) {
+      var tok = parts[i];
+      if (!tok || /[-\u2013\u2014\u2212]/.test(tok)) { continue; }
+      var found = tok.match(/\d+(?:[.,]\d+)?/g) || [];
+      for (var j = 0; j < found.length; j++) {
+        var n = null;
+        try { n = modmNumValue(found[j]); } catch (e) { n = null; }
+        if (n !== null) { out.push(n); }
+      }
+    }
+    return out;
+  }
+
+  // v1.3.44: row-side numbers for the dimension-sequence match — the
+  // row's cells in column order, code-like tokens excluded. Besides the
+  // shared hyphen rule, tokens carrying ANY letter are designation
+  // codes, not dimensions ('ri.141.29'), and contribute nothing; bare
+  // dimension cells ('55', '45 / 57', '120 / 200', '9') contribute their
+  // numbers. Row-side letter tokens are codes (matched by the
+  // article/name legs, never by value); NAME-side letter-adjacent
+  // numbers are kept instead ('Z=9' legitimately carries the row's Z
+  // value). The asymmetry lets a NAME missing one dimension
+  // disqualify the row (its extra number is absent from the NAME)
+  // instead of silently matching a partial NAME.
+  function modmRowSeqNums(nr) {
+    var out = [];
+    var cells = (nr && nr.cells) || {};
+    for (var h in cells) {
+      if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
+      var toks = String(cells[h] === null || cells[h] === undefined
+        ? '' : cells[h]).split(/[\s\u00a0]+/);
+      for (var i = 0; i < toks.length; i++) {
+        var tok = toks[i];
+        if (!tok || /[-\u2013\u2014\u2212]/.test(tok)) { continue; }
+        if (/[A-Za-z\u0400-\u04FF]/.test(tok)) { continue; }
+        var found = tok.match(/\d+(?:[.,]\d+)?/g) || [];
+        for (var j = 0; j < found.length; j++) {
+          var n = null;
+          try { n = modmNumValue(found[j]); } catch (e) { n = null; }
+          if (n !== null) { out.push(n); }
+        }
+      }
+    }
+    return out;
+  }
+
+  // v1.3.44: dimension-sequence anchor for designation-keyed series
+  // (reamers: keys '2372-0172-1' never occur in the mod NAME; the NAME
+  // carries dimensions 'Ø55 мм 45х57х120х200 мм'). A row matches when
+  // EVERY NAME number occurs among the row's numbers with first
+  // occurrences in the NAME's order, AND every row number occurs among
+  // the NAME's (so a NAME missing one dimension does NOT match — the
+  // row's extra number disqualifies it). EXACTLY ONE matching row wins
+  // (via 'dims'); zero or several -> null (the caller falls through to
+  // the picked-row picker, behavior unchanged).
+  function modmMatchTemplateRowDims(series, modName) {
+    if (!series || !series.sizes || !series.sizes.length) { return null; }
+    var want = modmSeqNums(modName);
+    if (!want.length) { return null; }
+    var hits = [];
+    for (var i = 0; i < series.sizes.length; i++) {
+      var nr = modmNormalizeRow(series.sizes[i]);
+      if (!nr) { continue; }
+      var have = modmRowSeqNums(nr);
+      if (!have.length) { continue; }
+      var ok = true;
+      var prev = -1;
+      for (var w = 0; w < want.length; w++) {
+        var at = -1;
+        for (var q = 0; q < have.length; q++) {
+          if (Math.abs(have[q] - want[w]) < 1e-9) { at = q; break; }
+        }
+        if (at === -1 || at < prev) { ok = false; break; }
+        prev = at;
+      }
+      if (!ok) { continue; }
+      for (var r2 = 0; r2 < have.length; r2++) {
+        var back = false;
+        for (var w2 = 0; w2 < want.length; w2++) {
+          if (Math.abs(have[r2] - want[w2]) < 1e-9) { back = true; break; }
+        }
+        if (!back) { ok = false; break; }
+      }
+      if (ok) { hits.push(series.sizes[i]); }
+    }
+    if (hits.length === 1) { return { row: hits[0], via: 'dims' }; }
+    return null;
+  }
+
   // v1.3.17: match THIS mod card to a series row for the template size
   // anchor. Article path: normalized PROP[104] equals a row key (or its
   // raw form). NAME path: the card NAME contains a row key (whitespace-
   // and dash-tolerant substring; the longest matching key wins so a short
   // key never shadows a longer one; keys shorter than 3 chars never match
   // by substring). v1.3.43: numeric fallthrough AFTER both (the NAME's
-  // unit-aware load token vs the KEY column, exact-one-wins). Returns
-  // { row, via } ('article' | 'name' | 'numeric') or null.
+  // unit-aware load token vs the KEY column, exact-one-wins). v1.3.44:
+  // dimension-sequence fallthrough AFTER the numeric leg (the NAME's
+  // dimension numbers vs the row's CELLS across columns,
+  // exact-one-wins) — designation-keyed series (GOST codes) the earlier
+  // legs cannot honestly reach. Returns
+  // { row, via } ('article' | 'name' | 'numeric' | 'dims') or null.
   function modmMatchTemplateRow(series, articleRaw, modName) {
     if (!series || !series.sizes || !series.sizes.length) { return null; }
     var i, nr;
@@ -3779,6 +3905,10 @@
     // article/name-token legs cannot honestly reach).
     var numHit = modmMatchTemplateRowNumeric(series, modName);
     if (numHit) { return numHit; }
+    // v1.3.44: dimension-sequence fallthrough (GOST/designation-keyed
+    // series whose keys never occur in the mod NAME).
+    var dimsHit = modmMatchTemplateRowDims(series, modName);
+    if (dimsHit) { return dimsHit; }
     return null;
   }
 
@@ -4653,7 +4783,8 @@
     else { parts.push('серия НЕ записана'); }
     if (modmValidTemplate(tpl)) {
       // v1.3.17: series-row anchors are marked (old templates carry no key).
-      // v1.3.43: numeric anchors count as table-backed too.
+      // v1.3.43: numeric anchors count as table-backed too
+      // (v1.3.44: dimension-sequence anchors likewise).
       var tplSrc = modmIsTableSource(tpl.templateSizeD_source) ? ' (из таблицы)' : '';
       parts.push('шаблон: размер ' + tpl.templateSizeD + tplSrc);
       if (tpl.sizeMissing) { parts.push('NAME без размера'); }
@@ -4911,7 +5042,8 @@
     // v1.3.17: size-anchor provenance. PROP[798] cards keep the legacy
     // anchor; PROP[798]-less cards (e.g. резцы) anchor to their series
     // table row instead of failing: auto-match by PROP[104]/NAME,
-    // v1.3.43 numeric load-token fallthrough, else the
+    // v1.3.43 numeric load-token fallthrough, v1.3.44 dimension-sequence
+    // fallthrough, else the
     // picked row from the size select (second click completes).
     var templateSource = 'prop798';
     var anchorRow = null;
@@ -4930,9 +5062,11 @@
         anchorRow = modmNormalizeRow(anchorMatch.row);
         anchorVia = anchorMatch.via;
         // v1.3.43: numeric load-token anchors are table-backed too, with
-        // their own provenance value.
+        // their own provenance value (v1.3.44: same for dimension-sequence
+        // anchors).
         templateSource = anchorMatch.via === 'numeric' ?
-          'series_row_numeric' : 'series_row';
+          'series_row_numeric' : (anchorMatch.via === 'dims' ?
+          'series_row_dims' : 'series_row');
       } else {
         // No auto match — the fill-mode size select doubles as the row
         // picker: point it at THIS parent's series, ask, and let a second
@@ -5095,7 +5229,8 @@
         (anchorVia === 'picked' ? ', выбрана вручную'
           : (anchorVia === 'name' ? ', опознана по названию'
             : (anchorVia === 'numeric' ? ', опознана по числу в названии'
-              : ', опознана по артикулу'))) +
+              : (anchorVia === 'dims' ? ', опознана по размерам в названии'
+                : ', опознана по артикулу')))) +
         (anchorFrom ? ', колонка «' + anchorFrom + '»'
           : ', колонки «размер» нет — взят ключ') + ')';
       log('mod-master: template anchor from series row "' +
