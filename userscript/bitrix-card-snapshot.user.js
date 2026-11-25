@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.44
+// @version      1.3.45
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,27 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.45 changelog (mod-master template anchor: article-vs-any-column series-row match, userscript-only):
+// The «Артикул» column of a series table holds EXACTLY the mod cards'
+// article values (reamers: row cells carry 'ri.141.29' = the template
+// mod's PROP[104], while the KEY column carries GOST designations like
+// '2372-0172-1') — the anchor chain only matched the KEY column, so the
+// article never matched and the v1.3.44 dims leg cannot reach this case
+// either (the row's Z=9 is absent from the NAME, and the reverse-direction
+// requirement fails). The anchor chain gains an article-any-column step
+// right AFTER the PROP[104]-equals-key leg (its priority is unchanged)
+// and BEFORE the NAME-substring leg: the mod's article value (PROP[104],
+// else a live field labeled «Артикул» when PROP[104] is empty) meets ANY
+// cell of a row by normalized equality (whitespace-stripped,
+// case-insensitive). EXACTLY ONE matching row wins (provenance
+// templateSizeD_source 'series_row_article_col'; panel/fill paths treat
+// it as table-backed like 'series_row_numeric'/'series_row_dims'); zero
+// or several matches fall through to the existing legs and picker
+// (behavior unchanged). The anchor value stays the matched row's KEY
+// (key-fallback size value, anchorIdx+anchorKey replay at fill time —
+// per-mod fill needs no new code: the fill-time target row is
+// owner-picked from the size select, so there is no separate fill-time
+// auto-matcher to wire).
 // v1.3.44 changelog (mod-master template anchor: dimension-sequence series-row match, userscript-only):
 // GOST/designation-keyed series (reamers: keys '2372-0172-1' never occur
 // in the mod NAME; the template mod's PROP[104] is an article like
@@ -3669,12 +3690,14 @@
   }
 
   // v1.3.43: table-backed anchor sources (stored series row — auto or
-  // picked). 'series_row_numeric' (numeric load-token match) and
-  // 'series_row_dims' (v1.3.44 dimension-sequence match) count as
-  // table-backed everywhere 'series_row' does.
+  // picked). 'series_row_numeric' (numeric load-token match),
+  // 'series_row_dims' (v1.3.44 dimension-sequence match) and
+  // 'series_row_article_col' (v1.3.45 article-vs-any-column match) count
+  // as table-backed everywhere 'series_row' does.
   function modmIsTableSource(src) {
     return src === 'series_row' || src === 'picked' ||
-      src === 'series_row_numeric' || src === 'series_row_dims';
+      src === 'series_row_numeric' || src === 'series_row_dims' ||
+      src === 'series_row_article_col';
   }
 
   // v1.3.43: normalized numeric-prefix form — entities/nbsp to space,
@@ -3854,9 +3877,100 @@
     return null;
   }
 
+  // v1.3.45: article-cell normalization for the article-any-column
+  // match — entities/nbsp to space, ALL whitespace stripped (same
+  // tolerance as modmNormArticle), trimmed, lowercased. Dots, dashes and
+  // slashes stay significant and are kept ('ri.141.29' keeps its dots;
+  // only whitespace + case are forgiven).
+  function modmNormArticleCell(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&nbsp;|&#160;/gi, ' ').replace(/\u00a0/g, ' ')
+      .replace(/\s+/g, '').trim().toLowerCase();
+  }
+
+  // v1.3.45: article-any-column anchor for article-column series
+  // (reamers: the KEY column carries GOST designations like
+  // '2372-0172-1' while a separate «Артикул» column carries EXACTLY the
+  // mod cards' PROP[104] values like 'ri.141.29'). A row matches when ANY
+  // of its cells (key, keyRaw, every column cell — the cells map includes
+  // the key column) equals the mod article by modmNormArticleCell
+  // equality. Runs strictly AFTER the PROP[104]-equals-key leg (its
+  // priority is unchanged) and BEFORE the NAME-substring leg. EXACTLY
+  // ONE matching row wins (via 'article_col'); zero or several matches
+  // -> null (the caller falls through to the next leg, behavior
+  // unchanged).
+  function modmMatchTemplateRowArticleCol(series, articleRaw) {
+    if (!series || !series.sizes || !series.sizes.length) { return null; }
+    var want = modmNormArticleCell(articleRaw || '');
+    if (!want) { return null; }
+    var hits = [];
+    for (var i = 0; i < series.sizes.length; i++) {
+      var nr = modmNormalizeRow(series.sizes[i]);
+      if (!nr) { continue; }
+      var matched = false;
+      if (nr.key && modmNormArticleCell(nr.key) === want) { matched = true; }
+      if (!matched && nr.keyRaw &&
+          modmNormArticleCell(nr.keyRaw) === want) { matched = true; }
+      if (!matched) {
+        var cells = (nr && nr.cells) || {};
+        for (var h in cells) {
+          if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
+          if (modmNormArticleCell(cells[h]) === want) {
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (matched) { hits.push(series.sizes[i]); }
+    }
+    if (hits.length === 1) { return { row: hits[0], via: 'article_col' }; }
+    return null;
+  }
+
+  // v1.3.45: live-field fallback for the mod article when PROP[104] is
+  // empty — scans tr[id^="tr_PROPERTY_"] rows for a first-cell label
+  // containing «артикул» (case-insensitive) and returns that row's
+  // text/search input value. '' when nothing is found (try/catch —
+  // never throws on odd card layouts).
+  function modmFindArticleByLabel() {
+    try {
+      var rows = document.querySelectorAll('tr[id^="tr_PROPERTY_"]');
+      for (var i = 0; i < rows.length; i++) {
+        var tds = rows[i].querySelectorAll(':scope > td');
+        if (!tds || tds.length < 2) { continue; }
+        var lab = '';
+        try {
+          var clone = tds[0].cloneNode(true);
+          var junk = clone.querySelectorAll('script, style, noscript, template');
+          for (var j = 0; j < junk.length; j++) {
+            try { junk[j].remove(); } catch (e0) {}
+          }
+          lab = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        } catch (e1) { lab = ''; }
+        if (!lab || lab.toLowerCase().indexOf('артикул') === -1) { continue; }
+        var inputs = rows[i].querySelectorAll('input');
+        for (var k = 0; k < inputs.length; k++) {
+          var el = inputs[k];
+          try {
+            if (typeof isTemplateNode === 'function' && isTemplateNode(el)) { continue; }
+          } catch (e2) {}
+          var type = String(el.type || 'text').toLowerCase();
+          if (type === 'text' || type === 'search' || type === '') {
+            var v = String(el.value || '').trim();
+            if (v) { return v; }
+          }
+        }
+      }
+    } catch (e) { /* fallback stays empty */ }
+    return '';
+  }
+
   // v1.3.17: match THIS mod card to a series row for the template size
   // anchor. Article path: normalized PROP[104] equals a row key (or its
-  // raw form). NAME path: the card NAME contains a row key (whitespace-
+  // raw form). v1.3.45: article-any-column path (the mod article equals
+  // ANY cell of exactly one row — e.g. a separate «Артикул» column while
+  // the key column carries GOST designations). NAME path: the card NAME
+  // contains a row key (whitespace-
   // and dash-tolerant substring; the longest matching key wins so a short
   // key never shadows a longer one; keys shorter than 3 chars never match
   // by substring). v1.3.43: numeric fallthrough AFTER both (the NAME's
@@ -3865,7 +3979,8 @@
   // dimension numbers vs the row's CELLS across columns,
   // exact-one-wins) — designation-keyed series (GOST codes) the earlier
   // legs cannot honestly reach. Returns
-  // { row, via } ('article' | 'name' | 'numeric' | 'dims') or null.
+  // { row, via } ('article' | 'article_col' | 'name' | 'numeric' |
+  // 'dims') or null.
   function modmMatchTemplateRow(series, articleRaw, modName) {
     if (!series || !series.sizes || !series.sizes.length) { return null; }
     var i, nr;
@@ -3881,6 +3996,13 @@
         }
       }
     }
+    // v1.3.45: article-any-column fallthrough (article-column series
+    // whose KEY column never carries the mod article). Exact-one-wins;
+    // zero or several matches fall through to the NAME leg.
+    var colHit = null;
+    try { colHit = modmMatchTemplateRowArticleCol(series, articleRaw); }
+    catch (eCol) { colHit = null; }
+    if (colHit) { return colHit; }
     var nameCanon = modmCanonCode(modName || '');
     if (nameCanon) {
       var best = null;
@@ -5043,7 +5165,7 @@
     // anchor; PROP[798]-less cards (e.g. резцы) anchor to their series
     // table row instead of failing: auto-match by PROP[104]/NAME,
     // v1.3.43 numeric load-token fallthrough, v1.3.44 dimension-sequence
-    // fallthrough, else the
+    // fallthrough, v1.3.45 article-any-column leg, else the
     // picked row from the size select (second click completes).
     var templateSource = 'prop798';
     var anchorRow = null;
@@ -5056,17 +5178,25 @@
         return;
       }
       var p104anchor = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
+      var anchorArticle = p104anchor ? String(p104anchor.value || '').trim() : '';
+      // v1.3.45: PROP[104]-empty fallback — a live field labeled
+      // «Артикул» when the article lives outside PROP[104].
+      if (!anchorArticle) {
+        try { anchorArticle = modmFindArticleByLabel() || ''; }
+        catch (eArt) { anchorArticle = ''; }
+      }
       var anchorMatch = modmMatchTemplateRow(seriesForAnchor,
-        p104anchor ? String(p104anchor.value || '').trim() : '', modName);
+        anchorArticle, modName);
       if (anchorMatch) {
         anchorRow = modmNormalizeRow(anchorMatch.row);
         anchorVia = anchorMatch.via;
         // v1.3.43: numeric load-token anchors are table-backed too, with
         // their own provenance value (v1.3.44: same for dimension-sequence
-        // anchors).
+        // anchors; v1.3.45: same for article-any-column anchors).
         templateSource = anchorMatch.via === 'numeric' ?
           'series_row_numeric' : (anchorMatch.via === 'dims' ?
-          'series_row_dims' : 'series_row');
+          'series_row_dims' : (anchorMatch.via === 'article_col' ?
+          'series_row_article_col' : 'series_row'));
       } else {
         // No auto match — the fill-mode size select doubles as the row
         // picker: point it at THIS parent's series, ask, and let a second
@@ -5230,7 +5360,8 @@
           : (anchorVia === 'name' ? ', опознана по названию'
             : (anchorVia === 'numeric' ? ', опознана по числу в названии'
               : (anchorVia === 'dims' ? ', опознана по размерам в названии'
-                : ', опознана по артикулу')))) +
+                : (anchorVia === 'article_col' ? ', опознана по артикулу в таблице'
+                  : ', опознана по артикулу'))))) +
         (anchorFrom ? ', колонка «' + anchorFrom + '»'
           : ', колонки «размер» нет — взят ключ') + ')';
       log('mod-master: template anchor from series row "' +
