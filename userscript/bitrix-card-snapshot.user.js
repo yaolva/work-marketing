@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.42
+// @version      1.3.43
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,24 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.43 changelog (mod-master template anchor: numeric series-row match, userscript-only):
+// PROP[798]-less cards on pure-number series (sling load tables keyed
+// '0,63'/'2,0' — NOT article-shaped: MODM_ARTICLE_RE rejects the comma)
+// could still reach the row-picker error with a fresh series (dot-key
+// vs comma-NAME, unit-suffixed keys). The anchor chain gains a numeric
+// step AFTER the article/name-token match (their priority unchanged)
+// and BEFORE the picked-row picker: the NAME's unit-aware load token
+// (modmNameUnitNums, v1.3.41 — '0,63' from '0,63 т'; bare designation
+// digits like 'УСК 1' ignored) meets the KEY column by normalized
+// numeric equality (comma→dot, spaces/units stripped, float compare:
+// '0,63' == '0,63 т' == '0.63'), plus a verbatim normalized-prefix
+// accept as backstop ('0,63' vs key '0,63 т'; digit-continued prefixes
+// like '20,0' for load '2' rejected). EXACTLY ONE row wins (provenance
+// templateSizeD_source 'series_row_numeric'; panel/fill paths treat it
+// as table-backed like 'series_row'); zero or several matches fall
+// through to the existing picker (behavior unchanged). A digits-only
+// NAME or a GOST-keyed pre-v1.3.39 series memory still needs the
+// picker / a series re-remember.
 // v1.3.42 changelog (mod-master desc table: plain cells, userscript-only):
 // The template card may carry centered size-table cells (copied exemplar
 // formatting); the owner wants PLAIN cells. After the in-place value
@@ -3629,12 +3647,99 @@
       .toLowerCase();
   }
 
+  // v1.3.43: table-backed anchor sources (stored series row — auto or
+  // picked). 'series_row_numeric' (numeric load-token match) counts as
+  // table-backed everywhere 'series_row' does.
+  function modmIsTableSource(src) {
+    return src === 'series_row' || src === 'picked' ||
+      src === 'series_row_numeric';
+  }
+
+  // v1.3.43: normalized numeric-prefix form — entities/nbsp to space,
+  // collapse, trim, lowercase, decimal comma to dot. '0,63 т' -> '0.63 т'.
+  function modmNormNumPrefix(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&nbsp;|&#160;/gi, ' ').replace(/\u00a0/g, ' ')
+      .replace(/\s+/g, ' ').trim().toLowerCase().replace(/,/g, '.');
+  }
+
+  // v1.3.43: float value of a number token with unit text — spaces and
+  // unit letters stripped ('0.63 т' -> 0.63, '2 м' -> 2), null when the
+  // rest is not a plain number ('7668-80' and 'S12M-SCLCR 06' keep their
+  // dash/letters and fail the strict shape -> null; '' -> null). The
+  // hyphen is deliberately NOT stripped, so article-like keys never
+  // collapse into a fake number.
+  function modmNumericTokenValue(s) {
+    var t = modmNormNumPrefix(s).replace(/\s+/g, '')
+      .replace(/[a-z\u0430-\u044f\u0451"'“”„°%′″×xх]+/g, '');
+    if (!/^[+-]?\d+(?:\.\d+)?$/.test(t)) { return null; }
+    var n = parseFloat(t);
+    return isNaN(n) ? null : n;
+  }
+
+  // v1.3.43: verbatim-prefix boundary — the key may continue with unit
+  // text ('0.63 т'), never with more digits ('20.0' is not load '2').
+  function modmNumPrefixBoundaryOk(keyNorm, wantNorm) {
+    if (!wantNorm || keyNorm.length < wantNorm.length) { return false; }
+    var rest = keyNorm.slice(wantNorm.length);
+    return rest === '' || /[^0-9.]/.test(rest.charAt(0));
+  }
+
+  // v1.3.43: numeric anchor for keyLike=false (pure-number) series —
+  // sling load tables whose keys ('0,63', '2,0') are NOT article-shaped
+  // (MODM_ARTICLE_RE rejects the comma) and whose separator may differ
+  // from the NAME's. Runs strictly AFTER the article/name-token match
+  // (their priority is unchanged): the NAME's unit-aware load token
+  // (modmNameUnitNums, v1.3.41 — '0,63' from '0,63 т'; bare designation
+  // digits like 'УСК 1' are ignored, so a digits-only NAME never
+  // matches) is compared against the KEY column values by NORMALIZED
+  // NUMERIC equality (comma→dot, spaces/units stripped, float compare —
+  // '0,63' == '0,63 т' == '0.63'), plus a verbatim normalized-prefix
+  // accept as a backstop ('0,63' vs key '0,63 т'). EXACTLY ONE matching
+  // row wins (via 'numeric'); zero or several matches -> null (the
+  // caller falls through to the picked-row picker, behavior unchanged).
+  function modmMatchTemplateRowNumeric(series, modName) {
+    if (!series || !series.sizes || !series.sizes.length) { return null; }
+    var loadTok = null;
+    try {
+      var units = modmNameUnitNums(modName);
+      loadTok = units ? units.load : null;
+    } catch (e) { loadTok = null; }
+    if (loadTok === null || loadTok === undefined ||
+        String(loadTok).replace(/\s+/g, '') === '') { return null; }
+    var want = modmNumericTokenValue(loadTok);
+    var wantNorm = modmNormNumPrefix(loadTok);
+    if (want === null && !wantNorm) { return null; }
+    var hits = [];
+    for (var i = 0; i < series.sizes.length; i++) {
+      var nr = modmNormalizeRow(series.sizes[i]);
+      if (!nr) { continue; }
+      var keyVal = String(nr.key || '');
+      if (!keyVal.replace(/\s+/g, '')) { continue; }
+      var matched = false;
+      if (want !== null) {
+        var kn = modmNumericTokenValue(keyVal);
+        matched = (kn !== null && Math.abs(want - kn) < 1e-9);
+      }
+      if (!matched && wantNorm) {
+        var keyNorm = modmNormNumPrefix(keyVal);
+        matched = keyNorm.indexOf(wantNorm) === 0 &&
+          modmNumPrefixBoundaryOk(keyNorm, wantNorm);
+      }
+      if (matched) { hits.push(series.sizes[i]); }
+    }
+    if (hits.length === 1) { return { row: hits[0], via: 'numeric' }; }
+    return null;
+  }
+
   // v1.3.17: match THIS mod card to a series row for the template size
   // anchor. Article path: normalized PROP[104] equals a row key (or its
   // raw form). NAME path: the card NAME contains a row key (whitespace-
   // and dash-tolerant substring; the longest matching key wins so a short
   // key never shadows a longer one; keys shorter than 3 chars never match
-  // by substring). Returns { row, via } ('article' | 'name') or null.
+  // by substring). v1.3.43: numeric fallthrough AFTER both (the NAME's
+  // unit-aware load token vs the KEY column, exact-one-wins). Returns
+  // { row, via } ('article' | 'name' | 'numeric') or null.
   function modmMatchTemplateRow(series, articleRaw, modName) {
     if (!series || !series.sizes || !series.sizes.length) { return null; }
     var i, nr;
@@ -3670,6 +3775,10 @@
       }
       if (best) { return { row: best, via: 'name' }; }
     }
+    // v1.3.43: numeric fallthrough (pure-number series keys the
+    // article/name-token legs cannot honestly reach).
+    var numHit = modmMatchTemplateRowNumeric(series, modName);
+    if (numHit) { return numHit; }
     return null;
   }
 
@@ -4544,8 +4653,8 @@
     else { parts.push('серия НЕ записана'); }
     if (modmValidTemplate(tpl)) {
       // v1.3.17: series-row anchors are marked (old templates carry no key).
-      var tplSrc = (tpl.templateSizeD_source === 'series_row' ||
-        tpl.templateSizeD_source === 'picked') ? ' (из таблицы)' : '';
+      // v1.3.43: numeric anchors count as table-backed too.
+      var tplSrc = modmIsTableSource(tpl.templateSizeD_source) ? ' (из таблицы)' : '';
       parts.push('шаблон: размер ' + tpl.templateSizeD + tplSrc);
       if (tpl.sizeMissing) { parts.push('NAME без размера'); }
     } else { parts.push('шаблон НЕ записан'); }
@@ -4801,7 +4910,8 @@
     var templateSizeD = modmNormSizeD(p798 ? String(p798.value || '') : '');
     // v1.3.17: size-anchor provenance. PROP[798] cards keep the legacy
     // anchor; PROP[798]-less cards (e.g. резцы) anchor to their series
-    // table row instead of failing: auto-match by PROP[104]/NAME, else the
+    // table row instead of failing: auto-match by PROP[104]/NAME,
+    // v1.3.43 numeric load-token fallthrough, else the
     // picked row from the size select (second click completes).
     var templateSource = 'prop798';
     var anchorRow = null;
@@ -4819,7 +4929,10 @@
       if (anchorMatch) {
         anchorRow = modmNormalizeRow(anchorMatch.row);
         anchorVia = anchorMatch.via;
-        templateSource = 'series_row';
+        // v1.3.43: numeric load-token anchors are table-backed too, with
+        // their own provenance value.
+        templateSource = anchorMatch.via === 'numeric' ?
+          'series_row_numeric' : 'series_row';
       } else {
         // No auto match — the fill-mode size select doubles as the row
         // picker: point it at THIS parent's series, ask, and let a second
@@ -4945,7 +5058,7 @@
     // replay is exact for the same stored series; key match, then
     // size-value match, stay as fallbacks for old templates and
     // re-harvested series).
-    if (anchorRow && (templateSource === 'series_row' || templateSource === 'picked')) {
+    if (anchorRow && modmIsTableSource(templateSource)) {
       tpl.anchorKey = String(anchorRow.key || '');
       try {
         if (modmValidSeries(seriesForAnchor)) {
@@ -4981,7 +5094,8 @@
       msg += ' (строка таблицы «' + modmRowKeyDisplay(anchorRow) + '»' +
         (anchorVia === 'picked' ? ', выбрана вручную'
           : (anchorVia === 'name' ? ', опознана по названию'
-            : ', опознана по артикулу')) +
+            : (anchorVia === 'numeric' ? ', опознана по числу в названии'
+              : ', опознана по артикулу'))) +
         (anchorFrom ? ', колонка «' + anchorFrom + '»'
           : ', колонки «размер» нет — взят ключ') + ')';
       log('mod-master: template anchor from series row "' +
@@ -6200,8 +6314,7 @@
     var hintNew = newRaw;
     try {
       var fbComp = modmFallbackCompNew(nr);
-      var srcIsTable = !!tpl && (tpl.templateSizeD_source === 'series_row' ||
-        tpl.templateSizeD_source === 'picked');
+      var srcIsTable = !!tpl && modmIsTableSource(tpl.templateSizeD_source);
       if (nameMatched) {
         hintNew = nameNew || nameTgtHint || fbComp || newRaw;
       } else if (compMatched) {
