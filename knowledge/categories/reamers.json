@@ -1,0 +1,223 @@
+{
+  "slug": "reamers",
+  "category": "Развертки",
+  "card_count": 2,
+  "cards": [
+    "Развертка коническая ручная предварительная, конусность 1:10, с цилиндрическим хвостовиком ГОСТ 11179-71 РИ, сталь 9ХС",
+    "Развертка коническая предварительная Ø55 мм 45х57х120х200 мм, Z=9, ц/х ГОСТ 11179-71 РИ, сталь 9ХС"
+  ],
+  "iblock": {
+    "id": "3",
+    "type": "catalog"
+  },
+  "fields": [
+    {
+      "name": "Бренд",
+      "code": "PROP[32]",
+      "value_type": "element_link",
+      "filled_in": "2/2",
+      "examples": [
+        "РИ"
+      ]
+    },
+    {
+      "name": "Длина (мм)",
+      "code": "PROP[30]",
+      "value_type": "number",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Рабочая длина (мм)",
+      "code": "PROP[311]",
+      "value_type": "text",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Диаметр (мм)",
+      "code": "PROP[31]",
+      "value_type": "number",
+      "filled_in": "1/2",
+      "examples": [
+        "55"
+      ]
+    },
+    {
+      "name": "DIN",
+      "code": "PROP[28]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "ГОСТ",
+      "code": "PROP[29]",
+      "value_type": "text",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "ISO",
+      "code": "PROP[332]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Шаг резьбы (мм)",
+      "code": "PROP[80]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Форма головки",
+      "code": "PROP[512]",
+      "value_type": "unknown",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Единицы измерения",
+      "code": "PROP[33]",
+      "value_type": "select",
+      "filled_in": "2/2",
+      "examples": [
+        "шт"
+      ]
+    },
+    {
+      "name": "Вес (г)",
+      "code": "PROP[49]",
+      "value_type": "text",
+      "filled_in": "0/2",
+      "examples": [],
+      "absent_for_category": true
+    },
+    {
+      "name": "Материал",
+      "code": "PROP[47]",
+      "value_type": "element_link",
+      "filled_in": "2/2",
+      "examples": [
+        "сталь 9ХС"
+      ]
+    },
+    {
+      "name": "Полное описание",
+      "code": "DETAIL_TEXT",
+      "value_type": "html_text",
+      "filled_in": "2/2",
+      "examples": [
+        "<p style=\"text-align: justify;\"> Коническая ручная предварительная развертка с конусностью 1:10 и цилиндрическим хвостовиком ГОСТ 11179-71 предназначена для черновой разделки конических отверстий …",
+        "<p style=\"text-align: justify;\"> Коническая развертка предварительная с номинальным диаметром 55 мм создана для чернового формирования конусных посадок с уклоном 1:10. …"
+      ]
+    },
+    {
+      "name": "Особенности товара",
+      "code": "PROP[468]",
+      "value_type": "html_text",
+      "filled_in": "1/2",
+      "examples": [
+        "<ul style=\"text-align: justify;\"> <li>Применяется для черновой разделки конических отверстий в деталях из конструкционных и легированных сталей, чугуна и цветных металлов.</li> <li>Стандарт изготовления: ГОСТ 11179-71.</li> …"
+      ]
+    },
+    {
+      "name": "Шаблон META KEYWORDS",
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_KEYWORDS][TEMPLATE]",
+      "value_type": "template_text",
+      "filled_in": "2/2",
+      "note": "One card still carries the unedited default template placeholder ({=...}); not real keywords.",
+      "examples": [
+        "развертка коническая, развертка ручная гост 11179-71, развертка коническая предварительная",
+        "{=lower this.Name}"
+      ]
+    },
+    {
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_TITLE][TEMPLATE]",
+      "value_type": "template_text"
+    },
+    {
+      "code": "IPROPERTY_TEMPLATES[ELEMENT_META_DESCRIPTION][TEMPLATE]",
+      "value_type": "template_text"
+    },
+    {
+      "name": "Ключевики для поиска",
+      "code": "PROP[506]",
+      "value_type": "html_text",
+      "filled_in": "1/2",
+      "examples": [
+        "развертка развёртка развертки развёртки коническая конические конусная конусные конусность 1:10 …"
+      ]
+    }
+  ],
+  "extra_fields": [
+    {
+      "label": "Форма",
+      "code": "PROP[481]",
+      "value_type": "select",
+      "filled_in": "2/2",
+      "examples": [
+        "Коническая"
+      ]
+    },
+    {
+      "label": "Тип развертки",
+      "code": "PROP[727]",
+      "value_type": "select",
+      "filled_in": "2/2",
+      "examples": [
+        "Ручная"
+      ]
+    },
+    {
+      "label": "Родительский элемент",
+      "code": "PROP[14]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "334614"
+      ]
+    },
+    {
+      "label": "Артикул",
+      "code": "PROP[104]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "ri.141.29"
+      ]
+    },
+    {
+      "label": "Код товара для поиска",
+      "code": "PROP[555]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "WN00265161"
+      ]
+    },
+    {
+      "label": "Штрих код",
+      "code": "PROP[359]",
+      "value_type": "text",
+      "filled_in": "1/2",
+      "examples": [
+        "2200876937518"
+      ]
+    }
+  ],
+  "source_hints": {
+    "discovery": "Search engines (mostly Google) — per owner note; she finds her sources via web search. No per-card Источники links were attached to the bootstrap snapshots.",
+    "domains_in_pages": [],
+    "note": "Bootstrap sources: parent card 334614 (regular fill) + template mod card 265161. Owner links are per-card snapshot data (never committed)."
+  }
+}
