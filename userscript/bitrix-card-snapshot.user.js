@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bitrix Card Snapshot (Stage 1, read-only)
 // @namespace    bitrix-card-fill
-// @version      1.3.45
+// @version      1.3.46
 // @description  Snapshots the Bitrix admin product card form as JSON (read-only). Stage 2: can send the snapshot to the local echo bridge over WebSocket and log the reply. Stage 5: can request a fill_plan from the bridge, preview it as a per-field diff overlay with checkboxes, and apply checked values into the live form (DRY RUN: never clicks Save/Apply, saving stays owner-only). Modification Master pilot: parent-series → template → mod cards fill (local-only).
 // @match        *://*/bitrix/admin/iblock_element_edit.php*
 // @match        file:///*.htm*
@@ -20,6 +20,30 @@
 // "test mode (local file)" console note. No admin domain string may ever
 // appear in this file (project Decision #4).
 
+// v1.3.46 changelog (mod-master fill: target-row resolution + combined-column split, userscript-only):
+// (1) The fill no longer depends solely on the owner-picked size select.
+// The select still defaults to the «— выберите размер —» placeholder and
+// an explicit pick always wins, but two assists close the «nothing
+// changed» trap: (a) when the panel refreshes with no choice made, the
+// target card's OWN row (PROP[104]/артикул-поле → NAME legs of the
+// template anchor chain, exact-one-match only) is preselected as a
+// suggestion — the owner still confirms by pressing fill; (b) pressing
+// fill with the placeholder left runs the same resolution once and uses
+// the row, syncing the select; no/ambiguous match keeps the explicit-
+// choice error. (2) A picked row that EQUALS the stored template anchor
+// while the target's article differs from the template card's is flagged
+// honest amber on the description row (values would silently stay the
+// template's — check the size choice). (3) Combined parent cells
+// ('45 / 57', '120 / 200') become one virtual entry per slash-part, so
+// the two template rows ('Минимальный…'/'Максимальный…',
+// 'Рабочая…'/'Общая…') each claim their own half by value agreement
+// (turning-tools L/l style); a part-count mismatch between the reference
+// and target cells omits the entries (row stays unmapped, honest amber).
+// (4) Label synonyms for the desc-table header match (desc path only):
+// «минимальн*» counts as 'min', «максимальн*» as 'max' ('d1'/'d2' and
+// 'конуса' were already inert noise). Turning-tools/slings mapping
+// untouched (their labels carry neither stem, their cells hold no slash
+// pairs).
 // v1.3.45 changelog (mod-master template anchor: article-vs-any-column series-row match, userscript-only):
 // The «Артикул» column of a series table holds EXACTLY the mod cards'
 // article values (reamers: row cells carry 'ri.141.29' = the template
@@ -4034,6 +4058,74 @@
     return null;
   }
 
+  // v1.3.46: slash-part split of a combined parent cell ('45 / 57' ->
+  // ['45', '57']). String-safe, nbsp-tolerant; fewer than 2 non-empty
+  // parts -> null (single-value cell, legacy whole-cell path).
+  function modmSplitCellParts(cell) {
+    var parts = String(cell === null || cell === undefined ? '' : cell)
+      .split('/');
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = String(parts[i]).replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+      if (p) { out.push(p); }
+    }
+    return out.length >= 2 ? out : null;
+  }
+
+  // v1.3.46: desc-table label canon with min/max synonyms (desc path
+  // only — modmHeaderScore itself is shared and untouched): a label
+  // holding «минимальн*» also carries 'min', one holding «максимальн*»
+  // also 'max' (Latin tokens the combined parent headers spell out).
+  // Labels without those stems come back identical to modmHardCanon.
+  function modmLabelHardSyn(label) {
+    var h = modmHardCanon(label);
+    if (h.indexOf('минимальн') !== -1 && h.indexOf('min') === -1) { h += 'min'; }
+    if (h.indexOf('максимальн') !== -1 && h.indexOf('max') === -1) { h += 'max'; }
+    return h;
+  }
+
+  // v1.3.46: resolve THIS (target) card's own series row by re-running the
+  // template anchor chain with the target's data: PROP[104], else a live
+  // field labeled «Артикул», else '' + the live NAME. Exact-one-match only
+  // (modmMatchTemplateRow semantics); the stored template anchor is NOT
+  // consulted here. Returns { idx, via } or null (no/ambiguous match —
+  // the caller keeps the explicit-choice error).
+  function modmResolveTargetRow(series) {
+    if (!series || !series.sizes || !series.sizes.length) { return null; }
+    var article = '';
+    var name = '';
+    try {
+      var p104 = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
+      article = p104 ? String(p104.value || '').trim() : '';
+    } catch (e) { article = ''; }
+    if (!article) {
+      try { article = modmFindArticleByLabel() || ''; }
+      catch (eArt) { article = ''; }
+    }
+    try { name = modmCurrentName() || ''; } catch (eName) { name = ''; }
+    if (!article && !name) { return null; }
+    var hit = null;
+    try { hit = modmMatchTemplateRow(series, article, name); }
+    catch (e) { hit = null; }
+    if (!hit || !hit.row) { return null; }
+    for (var i = 0; i < series.sizes.length; i++) {
+      if (series.sizes[i] === hit.row) { return { idx: i, via: hit.via }; }
+    }
+    try {
+      var want = modmNormalizeRow(hit.row);
+      for (var j = 0; j < series.sizes.length; j++) {
+        var cand = modmNormalizeRow(series.sizes[j]);
+        if (cand && want && cand.keyHeader && want.keyHeader &&
+            cand.keyHeader === want.keyHeader && modmCanonCode(cand.key || '') &&
+            modmCanonCode(cand.key || '') === modmCanonCode(want.key || '')) {
+          return { idx: j, via: hit.via };
+        }
+      }
+    } catch (e2) { /* identity missed and key fallback failed — null below */ }
+    return null;
+  }
+
   // v1.3.17: read the picked row from the existing fill-mode size select
   // (#bcf5mm-size, populated by modmRefreshInfo). Generic series carry
   // row-index values (duplicate-key safe); legacy named-field series carry
@@ -4918,6 +5010,9 @@
     if (sel) {
       sel.innerHTML = '';
       // F4: explicit choice — placeholder first, no silent default.
+      // v1.3.46: ... unless the target card's own row resolves exactly —
+      // then it is preselected as a suggestion (an existing choice is
+      // never overridden; the owner still confirms by pressing fill).
       var ph = document.createElement('option');
       ph.value = '';
       ph.textContent = '— выберите размер —';
@@ -4946,6 +5041,16 @@
               modmArticleDisplay(r);
           }
           sel.appendChild(opt);
+        }
+        // v1.3.46: suggestion preselect — the target card's own row when
+        // it resolves exactly (never overrides an existing choice).
+        if (String(sel.value || '') === '') {
+          try {
+            var autoPre46 = modmResolveTargetRow(series);
+            if (autoPre46 && series.sizes[autoPre46.idx]) {
+              sel.value = String(autoPre46.idx);
+            }
+          } catch (ePre) { /* placeholder stays — explicit choice as before */ }
         }
       }
     }
@@ -6321,7 +6426,7 @@
         try { tlab28 = tcells28[0].textContent || ''; } catch (e0) { tlab28 = ''; }
         try { tval28 = tcells28[1].textContent || ''; } catch (e1) { tval28 = ''; }
         tplTableRows.push({ tr: allTrs28[tqi28],
-                            labelHard: modmHardCanon(tlab28),
+                            labelHard: modmLabelHardSyn(tlab28),
                             value: String(tval28 || '') });
       }
     } catch (e) { tplTableRows = []; }
@@ -6333,6 +6438,11 @@
       modmResolveTableRefRowByValues(series || null, tplTableRows);
     var cells = (nr && nr.cells) || {};
     var colList = [];
+    // v1.3.46: header -> column-model index (virtual part entries share
+    // their column's model slot, so the distinctiveness counts stay
+    // exactly as before the split).
+    var colHeaders28 = [];
+    var colModelMap46 = {};
     for (var h in cells) {
       if (!Object.prototype.hasOwnProperty.call(cells, h)) { continue; }
       var rawV = String(cells[h] === null || cells[h] === undefined ? '' : cells[h]);
@@ -6342,19 +6452,51 @@
       // depth — a stored series whose headers still carry raw '<b>…</b>'
       // markup from an old harvest matches a clean template row and
       // vice versa; modmNormKey strips again as backstop).
-      colList.push({ header: h, norm: modmNormKey(modmStripTags(h)),
-                     value: (!isKeyCol && !isSizeCol) ? modmConvertNotation(rawV) : rawV });
-    }
-    var colHeaders28 = [];
-    for (var chi28 = 0; chi28 < colList.length; chi28++) {
-      colHeaders28.push(colList[chi28].header);
+      var colNorm46 = modmNormKey(modmStripTags(h));
+      // ('k:' prefix — a header literally named '__proto__' must never
+      // touch the map's prototype.)
+      var mi46 = Object.prototype.hasOwnProperty.call(colModelMap46, 'k:' + h)
+        ? colModelMap46['k:' + h] : undefined;
+      if (mi46 === undefined) {
+        mi46 = colHeaders28.length;
+        colModelMap46['k:' + h] = mi46;
+        colHeaders28.push(h);
+      }
+      var refWhole46 = '';
+      try {
+        refWhole46 = (refNr28 && refNr28.cells &&
+          Object.prototype.hasOwnProperty.call(refNr28.cells, h))
+          ? String(refNr28.cells[h]) : '';
+      } catch (e46a) { refWhole46 = ''; }
+      // v1.3.46: combined-column split — a non-key reference cell holding
+      // a slash pair ('45 / 57') becomes one virtual entry per part, so
+      // two template rows can each claim their own half by value
+      // agreement (turning-tools L/l style). A part-count mismatch
+      // between the reference and target cells omits the entries (the
+      // template row stays unmapped — honest, never a combined write).
+      var refParts46 = (!isKeyCol && refNr28) ? modmSplitCellParts(refWhole46) : null;
+      if (refParts46) {
+        var tgtParts46 = modmSplitCellParts(rawV);
+        if (tgtParts46 && tgtParts46.length === refParts46.length) {
+          for (var pi46 = 0; pi46 < refParts46.length; pi46++) {
+            colList.push({ header: h, norm: colNorm46, mi: mi46,
+                           value: isSizeCol ? tgtParts46[pi46]
+                             : modmConvertNotation(tgtParts46[pi46]),
+                           refPart: refParts46[pi46], partIdx: pi46 });
+          }
+          continue;
+        }
+        continue;
+      }
+      colList.push({ header: h, norm: colNorm46, mi: mi46,
+                     value: (!isKeyCol && !isSizeCol) ? modmConvertNotation(rawV) : rawV,
+                     refPart: refWhole46, partIdx: -1 });
     }
     var model28 = modmDescColModel(colHeaders28);
     var tableRows = tplTableRows.length;
     var tableMatched = 0;
     var pairs28 = [];
     if (refNr28) {
-      var refCells28 = (refNr28 && refNr28.cells) || {};
       var ri28, ci28;
       for (ri28 = 0; ri28 < tplTableRows.length; ri28++) {
         // v1.3.41: standard-anchored row. The value cell cites a
@@ -6386,7 +6528,7 @@
           var stdCount41 = 0;
           var amb41 = false;
           for (var sc41 = 0; sc41 < colList.length && !amb41; sc41++) {
-            if (!modmHeaderScore(model28.toks[sc41], model28.hard[sc41],
+            if (!modmHeaderScore(model28.toks[colList[sc41].mi], model28.hard[colList[sc41].mi],
                                  tplTableRows[ri28].labelHard,
                                  model28.isDist)) { continue; }
             var st41 = modmStdRefToken(colList[sc41].header);
@@ -6400,12 +6542,11 @@
         }
         for (ci28 = 0; ci28 < colList.length; ci28++) {
           if (anchored41 && tokCols41.indexOf(ci28) === -1) { continue; }
-          var hs28 = modmHeaderScore(model28.toks[ci28], model28.hard[ci28],
+          var hs28 = modmHeaderScore(model28.toks[colList[ci28].mi], model28.hard[colList[ci28].mi],
                                      tplTableRows[ri28].labelHard,
                                      model28.isDist);
-          var rc28 = Object.prototype.hasOwnProperty.call(refCells28,
-              colList[ci28].header)
-            ? String(refCells28[colList[ci28].header]) : '';
+          var rc28 = String(colList[ci28].refPart === null ||
+            colList[ci28].refPart === undefined ? '' : colList[ci28].refPart);
           if (anchored41) {
             if (!modmLeadNumAgree(tplTableRows[ri28].value, rc28)) {
               continue;
@@ -6652,9 +6793,24 @@
     }
     var sel = document.getElementById('bcf5mm-size');
     // F4: explicit choice only — no silent default, no single-size auto-pick.
+    // v1.3.46: ... but a placeholder left on "fill this card" means the
+    // card's own row — resolve it once via the anchor chain (exact-one
+    // match) instead of erroring; an explicit pick always wins, and a
+    // failed/ambiguous resolution keeps the error below.
     // v1.3.16: generic series resolve by row index (duplicate-key safe);
     // legacy named-field series keep the article match.
     var selVal = sel && sel.value !== '' ? String(sel.value) : null;
+    var autoVia46 = '';
+    if (selVal === null) {
+      try {
+        var autoHit46 = modmResolveTargetRow(st.series);
+        if (autoHit46 && st.series.sizes[autoHit46.idx]) {
+          selVal = String(autoHit46.idx);
+          autoVia46 = autoHit46.via || '';
+          try { sel.value = selVal; } catch (eSel46) {}
+        }
+      } catch (e46) { /* selVal stays null — explicit-choice error below */ }
+    }
     var row = null;
     var selGeneric = !!(st.series.keyHeader ||
       (st.series.sizes[0] && st.series.sizes[0].cells));
@@ -6694,7 +6850,7 @@
         };
       }
     } catch (e) {}
-    var rows = modmBuildRows(st, row);
+    var rows = modmBuildRows(st, row, autoVia46);
     modmRenderRows(rows, String(pageId), row);
     try {
       var retry = document.getElementById('bcf5-retry');
@@ -7534,12 +7690,36 @@
     return { text: out.replace(/^\s+|\s+$/g, ''), unresolved: unresolved };
   }
 
-  function modmBuildRows(st, row) {
+  function modmBuildRows(st, row, autoVia) {
     var rows = [];
     // v1.3.16: normalized row — legacy named-field memories flow through
     // modmNormalizeRow, so every consumer below is column-agnostic.
     var nr = modmNormalizeRow(row) ||
       { key: '', cells: {}, keyLike: false, keyRaw: null, keyHeader: '' };
+    // v1.3.46: anchor-equality guard — the picked row IS the stored
+    // template anchor while this card's article differs from the template
+    // card's: the table would silently keep the template's values.
+    var anchorStuck46 = false;
+    try {
+      var anchorNr46 = modmResolveAnchorRow(st.series, st.tpl);
+      if (anchorNr46 && modmCanonCode(anchorNr46.key || '') &&
+          modmCanonCode(anchorNr46.key || '') === modmCanonCode(nr.key || '')) {
+        var tgtArt46 = '';
+        try {
+          var p104t46 = modmPropInput(MODM_FIELDS.ARTICLE, 'text');
+          tgtArt46 = p104t46 ? String(p104t46.value || '').trim() : '';
+        } catch (eA46) { tgtArt46 = ''; }
+        if (!tgtArt46) {
+          try { tgtArt46 = modmFindArticleByLabel() || ''; }
+          catch (eB46) { tgtArt46 = ''; }
+        }
+        var tplArt46 = st.tpl && st.tpl.cardArticle ? String(st.tpl.cardArticle) : '';
+        if (tgtArt46 && tplArt46 &&
+            modmNormArticle(tgtArt46) !== modmNormArticle(tplArt46)) {
+          anchorStuck46 = true;
+        }
+      }
+    } catch (e46) { anchorStuck46 = false; }
     var sizeInfo = modmRowSizeValue(nr);
     var sizeRaw = String(sizeInfo.value || '');
     var built = modmBuildDesc(st.tpl, nr, st.series);
@@ -7673,6 +7853,22 @@
     var tableColsMatched = built && built.tableMatched ? built.tableMatched : 0;
     var tableNoMatch = !!newDesc && tableRows > 0 && tableColsMatched === 0;
     var descNeedsManual = !newDesc || sizeSwapFailed || tableNoMatch;
+    // v1.3.46: anchor-equality guard — the picked row is the template's
+    // own row but this card carries another article: force manual review
+    // (the values would silently stay the template's). Auto-resolution
+    // provenance rides the note when the fill ran on the resolved row.
+    var autoNote46 = '';
+    if (autoVia) {
+      var autoHow46 = autoVia === 'article' ? 'по артикулу'
+        : autoVia === 'article_col' ? 'по артикулу в таблице'
+        : autoVia === 'name' ? 'по названию'
+        : autoVia === 'numeric' ? 'по числу в названии'
+        : autoVia === 'dims' ? 'по размерам в названии' : 'автоматически';
+      autoNote46 = 'строка подставлена автоматически (' + autoHow46 + ') — проверьте размер; ';
+    }
+    if (anchorStuck46) {
+      descNeedsManual = true;
+    }
     var swapOld = built && built.sizeOldRaw ? String(built.sizeOldRaw) : '';
     var swapNew = built && built.sizeNewRaw ? String(built.sizeNewRaw) : '';
     var swapFound = !!(built && built.sizeMatched);
@@ -7695,6 +7891,12 @@
     if (tableNoMatch) {
       swapNote += (swapNote ? ' ' : '') +
         'колонки таблицы описания не совпали с таблицей родителя — обновите таблицу вручную';
+    }
+    if (autoNote46) { swapNote = autoNote46 + swapNote; }
+    if (anchorStuck46) {
+      swapNote += (swapNote ? ' ' : '') +
+        'выбранная строка совпадает со строкой шаблона, а артикул этой карточки другой — ' +
+        'значения таблицы остались от шаблона; проверьте выбор размера';
     }
     rows.push({
       sizeSwapFailed: sizeSwapFailed,
