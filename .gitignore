@@ -19,6 +19,7 @@ knowledge/pipeline/requests/*.json
 knowledge/pipeline/results/
 knowledge/pipeline/status/
 knowledge/pipeline/series/
+knowledge/pipeline/quarantine/
 
 # Stage 4 live-run admin preview: generated local artifact, carries live
 # public source URLs (no secrets) but is regenerable via
